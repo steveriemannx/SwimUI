@@ -1,18 +1,18 @@
 {
   "name": "Swim-language",
   "displayName": "Swim",
-  "description": "Syntax highlighting for Swim, a Swift-syntax language that compiles to Nim.",
+  "description": "Syntax highlighting for Swim, a Swift-syntax language that compiles directly to C (SwimUI).",
   "version": "0.1.0",
   "publisher": "Swim-lang",
   "license": "MIT",
-  "homepage": "https://github.com/steveriemannx/Swim",
+  "homepage": "https://github.com/steveriemannx/SwimUI",
   "repository": {
     "type": "git",
-    "url": "https://github.com/steveriemannx/Swim.git",
+    "url": "https://github.com/steveriemannx/SwimUI.git",
     "directory": "editors/vscode/Swim"
   },
   "bugs": {
-    "url": "https://github.com/steveriemannx/Swim/issues"
+    "url": "https://github.com/steveriemannx/SwimUI/issues"
   },
   "engines": {
     "vscode": "^1.75.0"
