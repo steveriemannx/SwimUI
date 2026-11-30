@@ -570,7 +570,13 @@ SwimValue SwimInvokeMethod(SwimValue recv, const char* name,
     SwimMethodEntry* e = swim_find_in(recv->type, name, labels, argc, argv, 0,
                                       0, NULL);
     if (e) return SwimInvokeEntry(e, recv, labels, argc, argv);
-    return SwimBuiltinMethod(recv, name, labels, argc, argv);
+    {
+        SwimValue r = SwimBuiltinMethod(recv, name, labels, argc, argv);
+        if (r == NULL)
+            SwimFatalFmt("type '%s' has no method '%s'", recv->type->name,
+                         name);
+        return r;
+    }
 }
 
 SwimValue SwimInvokeGlobal(const char* name, const char* labels, int argc,

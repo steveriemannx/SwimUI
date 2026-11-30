@@ -618,10 +618,13 @@ import Greeter
 - Only the entry file may declare `@main`.
 - `Swim deps main.sw` shows the resolved import graph and execution order.
 
-**3) Native modules (retired)**: the Nim backend used to wrap Nim libraries
-as *native modules* (`import Nimx`). The direct C backend does not support
-that mechanism; `import Nimx` is rejected. Extend the C runtime
-(`runtime/swimrt*.c`) and the builtin dispatch instead.
+**3) Native modules**: a built-in module name can be backed by C that lives
+outside the language.  `import Dui` is the module this repository ships (the
+GUI binding); the compiler records the import, compiles the module's C shim
+into the program and links its native library, and the functions are declared
+in a Python table (`src/swimc/native_dui.py`) so they are checked and emitted
+like any other call.  Adding a module is a compiler + runtime + native-library
+change; see [internals.md](internals.md).
 
 ## 4. Statements
 

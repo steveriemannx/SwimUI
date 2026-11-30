@@ -18,6 +18,7 @@ from .checker import check as check_program
 from .codegen_c import generate as generate_c
 from .errors import SwimError
 from .modules import load_project
+from . import native_dui as dui_mod
 from .types import build_registry
 
 
@@ -61,6 +62,34 @@ def runtime_source_files() -> list[Path]:
     out = [rt / "swimrt_core.c", rt / "swimrt_collections.c",
            rt / "swimrt_call.c", rt / "swimrt_builtin.c", rt / "swimrt_error.c"]
     return [p for p in out if p.exists()]
+
+
+class NativeLink:
+    """What a program with native modules needs: extra sources, includes and
+    libraries, and the files its cache key must cover."""
+
+    def __init__(self, modules: list[str]) -> None:
+        self.sources: list[Path] = []
+        self.include_dirs: list[Path] = []
+        self.link_flags: list[str] = []
+        self.files: list[Path] = []
+        self.library_dir: Path | None = None
+        if dui_mod.MODULE_NAME not in modules:
+            return
+        shim = runtime_dir() / dui_mod.SHIM_SOURCE
+        header = runtime_dir() / dui_mod.SHIM_HEADER
+        abi_include = package_root() / dui_mod.ABI_INCLUDE_DIR
+        abi_header = abi_include / "swimdui.h"
+        self.sources.append(shim)
+        self.include_dirs.append(abi_include)
+        self.files.extend([shim, header, abi_header])
+        lib_dir = os.environ.get(dui_mod.LIBRARY_DIR_ENV)
+        self.library_dir = (Path(lib_dir) if lib_dir
+                            else package_root() / "build" / "native")
+        self.link_flags.append("-L%s" % self.library_dir)
+        self.link_flags.append("-l%s" % dui_mod.LIBRARY_NAME)
+        if os.name != "nt":
+            self.link_flags.append("-Wl,-rpath,%s" % self.library_dir)
 
 
 _COMPILER_SIG: str | None = None
@@ -198,8 +227,10 @@ def compile_project(entry: Path, *, keep: bool = False, emit_only: bool = False,
                 err.filename, err.line = str(owner[0]), owner[1]
         raise
 
-    c_code = generate_c(project.module, registry, str(entry))
+    c_code = generate_c(project.module, registry, str(entry),
+                        native_modules=project.native_modules)
     line_map: dict = {}
+    native = NativeLink(project.native_modules)
     runtime_sig = ""
     h = hashlib.sha1()
     for src in runtime_source_files():
@@ -207,6 +238,10 @@ def compile_project(entry: Path, *, keep: bool = False, emit_only: bool = False,
     hdr = runtime_dir() / "swimrt.h"
     if hdr.exists():
         h.update(hdr.read_bytes())
+    for path in native.files:
+        h.update(path.name.encode("utf8"))
+        if path.exists():
+            h.update(path.read_bytes())
     runtime_sig = h.hexdigest()[:12]
     for sf in project.files:
         h.update(str(sf.path).encode("utf8"))
@@ -237,9 +272,16 @@ def compile_project(entry: Path, *, keep: bool = False, emit_only: bool = False,
         result.binary = binary
         return result
     cmd = [cc_executable(), "-std=c11", "-O2", "-w",
-           "-I", str(runtime_dir()), str(c_path)]
+           "-I", str(runtime_dir())]
+    for include in native.include_dirs:
+        if include.exists():
+            cmd.extend(["-I", str(include)])
+    cmd.append(str(c_path))
     cmd.extend(str(p) for p in runtime_source_files())
-    cmd.extend(["-o", str(binary), "-lm"])
+    cmd.extend(str(p) for p in native.sources)
+    cmd.extend(["-o", str(binary)])
+    cmd.extend(native.link_flags)
+    cmd.append("-lm")
     if cc_args:
         cmd[1:1] = cc_args
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -535,17 +577,21 @@ def cmd_check(args: list[str]) -> int:
     if not pos:
         print(USAGE, file=sys.stderr)
         return 2
-    path = Path(pos[0])
-    _load(path)
     cc_args = list(opts["cc_args"])
-    try:
-        _compile_with_diagnostics(path, defines=opts["defines"], mm=opts["mm"],
-                                  cc_args=cc_args or None)
-    except BuildFailure as exc:
-        print(exc.message, file=sys.stderr)
-        return 1
-    print(f"{path}: ok")
-    return 0
+    status = 0
+    for item in pos:
+        path = Path(item)
+        _load(path)
+        try:
+            _compile_with_diagnostics(path, defines=opts["defines"],
+                                      mm=opts["mm"],
+                                      cc_args=cc_args or None)
+        except BuildFailure as exc:
+            print(exc.message, file=sys.stderr)
+            status = 1
+            continue
+        print(f"{path}: ok")
+    return status
 
 
 def main(argv: list[str] | None = None) -> int:

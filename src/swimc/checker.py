@@ -18,6 +18,7 @@ from typing import Any
 
 from . import ast_nodes as A
 from .errors import SwimError
+from .native_dui import DUI_FUNCS, MODULE_NAME as DUI_MODULE
 from .types import (
     ANY,
     PRIM_KINDS,
@@ -58,8 +59,8 @@ BUILTIN_FUNCS = {
     "swap", "type", "isKnownUniquelyReferenced", "withUnsafePointer",
 }
 
-# Names of the retired native GUI module.  Using one of them is a compile
-# error now that native modules are gone.
+# Names of the retired Nimx GUI module.  Using one of them is a compile
+# error with a pointer at the Dui module, which replaced it.
 NIMX_FUNCS = {
     "nimxWindow", "nimxPanel", "nimxLabel", "nimxButton", "nimxProgressBar",
     "nimxOnTap", "nimxSetText", "nimxSetColor", "nimxSetFrame", "nimxRun",
@@ -451,16 +452,19 @@ class Checker:
         return default
 
     def _collect_return_types(self, stmts: list, out: list) -> None:
-        from dataclasses import fields as dc_fields
         for stmt in stmts or []:
+            # Statements of a body are AST nodes; a list field of a node can
+            # hold plain values (labels, strings, types) too, so only nodes are
+            # walked further.
+            if not isinstance(stmt, A.Node):
+                continue
             if isinstance(stmt, A.ReturnStmt):
                 if stmt.expr is None:
                     out.append(VOID)
                 else:
                     out.append(self.safe_infer(stmt.expr))
                 continue
-            for f in dc_fields(stmt):
-                val = getattr(stmt, f.name)
+            for val in vars(stmt).values():
                 if isinstance(val, list):
                     self._collect_return_types(val, out)
                 elif isinstance(val, A.Node):
@@ -1071,10 +1075,12 @@ class Checker:
                                   expr=node.trailing_closure))
         if isinstance(callee, A.Ident):
             name = callee.name
-            if name in NIMX_FUNCS and "Nimx" not in self.native_modules:
+            if name in DUI_FUNCS:
+                return self.infer_native_call(name, node, args)
+            if name in NIMX_FUNCS:
                 self.error(f"'{name}' was provided by the retired Nimx native "
-                           "module; the direct C backend has no native modules",
-                           node)
+                           "module; the direct C backend binds dui through "
+                           "'import Dui' instead", node)
             tname = self.type_name_of(name)
             if tname is not None and name not in ("Any", "AnyObject"):
                 return self.construct(tname, node, args)
@@ -1104,6 +1110,74 @@ class Checker:
         if callee_ty.kind == "func":
             return callee_ty.ret
         return UNKNOWN
+
+    # ------------------------------------------------------- native modules
+    NATIVE_KINDS = {"int": INT, "double": DOUBLE, "string": STRING,
+                    "bool": BOOL}
+    NATIVE_RESULTS = {"int": INT, "double": DOUBLE, "string": STRING,
+                      "bool": BOOL, "void": VOID}
+
+    def infer_native_call(self, name: str, node: A.CallExpr,
+                          args: list) -> Ty:
+        """Type-check a call of a free function of the Dui native module."""
+        _c_name, params, ret = DUI_FUNCS[name]
+        if DUI_MODULE not in self.native_modules:
+            self.error(f"'{name}' is provided by the {DUI_MODULE} module; "
+                       f"add 'import {DUI_MODULE}' to the file that uses it",
+                       node)
+        labels = [label for label, _kind in params]
+        slots: list = [None] * len(params)
+        for index, arg in enumerate(args):
+            if arg.label in ("__trailing__", "*"):
+                where = len(params) - 1
+                if where < 0 or params[where][1] != "closure":
+                    self.error(f"'{name}' does not take a trailing closure",
+                               arg.expr)
+            elif arg.label is None:
+                where = index
+            elif arg.label in labels:
+                where = labels.index(arg.label)
+            else:
+                self.error(f"unknown argument label '{arg.label}' in call to "
+                           f"'{name}'", arg.expr)
+            if where >= len(params):
+                self.error(f"too many arguments in call to '{name}'",
+                           arg.expr)
+            if slots[where] is not None:
+                self.error(f"duplicate argument '{labels[where]}' in call to "
+                           f"'{name}'", arg.expr)
+            slots[where] = arg.expr
+        for where, (label, kind) in enumerate(params):
+            if slots[where] is None:
+                self.error(f"missing argument '{label}' in call to '{name}'",
+                           node)
+            expr = slots[where]
+            if kind == "closure":
+                got = self.safe_infer(expr)
+                if got.kind not in ("func", "unknown", "never"):
+                    self.error(f"argument '{label}' of '{name}' must be a "
+                               "closure of type '() -> Void'", expr)
+                if got.kind == "func" and got.args and got.args[0]:
+                    self.error(f"argument '{label}' of '{name}' must be a "
+                               "closure of type '() -> Void'", expr)
+                continue
+            got = self.infer(expr)
+            if got.kind in ("unknown", "never"):
+                continue
+            expected = self.NATIVE_KINDS[kind]
+            if kind == "int":
+                ok = got.is_int
+            elif kind == "double":
+                ok = got.is_float
+            elif kind == "string":
+                ok = got.kind == "string"
+            else:
+                ok = got.kind == "bool"
+            if not ok:
+                self.error(f"argument '{label}' of '{name}' has type "
+                           f"'{ty_to_str(got)}', expected "
+                           f"'{ty_to_str(expected)}'", expr)
+        return self.NATIVE_RESULTS[ret]
 
     def infer_method_call(self, callee: A.MemberExpr, node: A.CallExpr,
                           args: list) -> Ty:

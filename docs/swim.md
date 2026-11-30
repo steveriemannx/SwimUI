@@ -76,11 +76,13 @@ Repository: <https://github.com/steveriemannx/Swim>
   store; reference types (classes, closures) are retained. `weak`/`unowned`
   references and class `deinit` are supported. There is no tracing garbage
   collector and no cycle collector, exactly like Swift ARC.
-- **Native GUI modules (retired)**: the previous Nim backend exposed the
-  [nimx](https://github.com/yglukhov/nimx) GUI toolkit through `import Nimx`.
-  The direct C backend has no GUI module yet; the example app in
-  `projects-main/` is kept for historical reference and does not build with
-  the C backend.
+- **Native modules**: a built-in module may be backed by C that lives outside
+  the language.  SwimUI uses this for its GUI: `import Dui` binds the
+  cross-platform [dui](https://github.com/rhett-lee/dui) library through a
+  small C shim compiled into the program plus a shared native library, and
+  `import SwimUI` is a SwiftUI-shaped layer written *in Swim* on top of it.
+  The mechanism is documented in [internals.md](internals.md) and the module
+  in [dui.md](dui.md).
 - **Broader standard library**: array/string range slicing, `zip`,
   `compactMap`/`flatMap`, Set algebra (`union`, `intersection`,
   `subtracting`, `isSubset(of:)`, ...), `Dictionary.mapValues`/`filter`,
@@ -133,7 +135,7 @@ Swift standard library**:
   (keywords, operator precedence, optional semantics, ...). Those are syntax
   conventions, not Swift implementation code; the repository contains no source
   file, compiler code or standard-library code copied from the Swift project.
-- The project is released under the MIT license (see [LICENSE](LICENSE)) and
+- The project is released under the MIT license (see [LICENSE](../LICENSE)) and
   contains no Swift project copyright files or third-party Swift code.
 
 The whole repository is: a Python compiler, a C runtime, examples, tests,
@@ -573,13 +575,19 @@ module import graph for main.sw (execution order, dependencies first):
      imports: Greeter -> Greeter.sw
 ```
 
-### 3. Native modules (retired)
+### 3. Native modules
 
-The Nim backend used to expose Nim libraries (most notably the nimx GUI
-toolkit) as *native modules*. The direct C backend does not support that
-mechanism: `import Nimx` is rejected, and every program is built from the
-emitted C plus `runtime/swimrt*.c`. `projects-main/` keeps the retired GUI
-demo for historical reference.
+A *native module* is a built-in module name whose implementation is C instead
+of Swim.  `import Dui` is the one this repository ships: the compiler records
+the import, includes the module's shim header in the generated C, compiles the
+shim source into the program and links the binding library (`libswimdui`,
+built from `native/`).  The Swift-facing functions are declared in
+`src/swimc/native_dui.py`, so the checker type-checks them and the generator
+emits direct C calls.
+
+The retired Nim-era names (`Nimx`, `Zeta`) are rejected with a message that
+points at `Dui`.  See [internals.md](internals.md), section "Add a native
+module", for how a module is wired into the compiler.
 
 ## How it works
 
@@ -703,7 +711,6 @@ Swim/
 ├── examples/                 # getting-started examples
 ├── docs/                     # language reference and implementation notes
 ├── editors/vscode/Swim/      # VS Code syntax highlighting extension
-├── projects-main/            # legacy nimx GUI demo (not built by the C backend)
 ├── install.sh
 ├── LICENSE                   # MIT
 └── README.md
@@ -719,7 +726,7 @@ $ python3 tests/run_tests.py --update   # regenerate expected output
 $ Swim test                             # same, from the repository
 ```
 
-Currently **71/71 tests pass**, covering: basic types and control flow,
+Currently **74/74 tests pass**, covering: basic types and control flow,
 functions and closures, optionals, collections, structs, classes and
 inheritance, enums and pattern matching, protocols and generics, error
 handling, string APIs, `@main`, multi-file module imports, weak/unowned
@@ -730,8 +737,10 @@ references and `deinit`, plus 30 compile error diagnostics.
 Swim is not a complete implementation of Swift, nor a Swift compiler. Explicit
 limitations:
 
-- **No native modules**: the direct C backend does not import Nim libraries or
-  GUI toolkits; `import Nimx` (the old nimx bridge) is no longer supported.
+- **Native modules are C only**: a native module is a built-in name backed by
+  a C library (`import Dui` for the GUI of this repository); arbitrary foreign
+  code cannot be imported from a `.sw` file, and the Nim-era names are
+  rejected.
 - **Not supported** (they produce compile errors): `async`/`await`,
   `associatedtype` / generic protocols, dynamic protocol existentials (`any P`
   as a variable type), `Any` type erasure, property wrappers, and Nim
@@ -752,8 +761,9 @@ limitations:
   break them with `weak`/`unowned` properties, and use `deinit` for cleanup.
 - **No package manager**: modules are source files resolved from directories /
   `SWIM_PATH`; dependencies are never downloaded automatically.
-- **No direct Nim ecosystem imports**: `.sw` files may not contain Nim code;
-  native modules were retired together with the Nim backend.
+- **Foreign code stays behind a native module**: a `.sw` file never contains
+  C or C++ code.  Native modules (`import Dui`) are the supported way to reach
+  a C library; see [internals.md](internals.md).
 - Declarations across modules share a flat namespace; duplicate same-name
   types/global variables/same-signature functions in different files are
   compile errors (same-name overloads with different signatures are allowed).
@@ -773,7 +783,7 @@ grammar and also works with Sublime Text / TextMate / Zed and other editors.
 
 ## License
 
-Swim is released under the **MIT License**, see [LICENSE](LICENSE).
+Swim is released under the **MIT License**, see [LICENSE](../LICENSE).
 
 Copyright (c) 2026 steveriemannx
 
