@@ -1,11 +1,13 @@
 /* swimdui.h -- the C shim of the `Dui` native module of SwimUI.
  *
- * A `.sw` source that writes `import Dui` calls the `dui*` free functions; the
- * compiler knows them from `src/swimc/native_dui.py` and emits calls to the
- * `swimdui_sw_*` functions declared here.  This shim turns the dynamic
- * `SwimValue`s of the generated program into the flat C ABI of the native
- * binding (`swimdui_*`, native/include/swimdui.h), and the values the binding
- * returns back into `SwimValue`s.
+ * A `.sw` source that writes `import Dui` calls the `dui*` free functions; they
+ * are declared as `@extern("swimdui_sw_*")` functions in
+ * `examples/ui/Dui.sw`, so the compiler emits a direct call to the
+ * `swimdui_sw_*` functions declared here (the module's `Dui.link` is what
+ * compiles this shim into the program and links the binding).  This shim turns
+ * the dynamic `SwimValue`s of the generated program into the flat C ABI of the
+ * native binding (`swimdui_*`, native/include/swimdui.h), and the values the
+ * binding returns back into `SwimValue`s.
  *
  * Why a shim at all: the generated program speaks `SwimValue` (an untyped,
  * reference-counted object), while the binding speaks numbers, C strings and
@@ -17,7 +19,7 @@
  * itself is the shared library `libswimdui` built from `native/`
  * (`scripts/build-native.sh`).
  *
- * Keep this file in sync with `src/swimc/native_dui.py` and
+ * Keep this file in sync with `examples/ui/Dui.sw` and
  * `native/include/swimdui.h`.
  */
 #ifndef SWIMDUI_SHIM_H

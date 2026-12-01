@@ -1,0 +1,1 @@
+declares '@extern' functions but has no 'extern_no_link.link' sidecar

@@ -9,6 +9,10 @@
  */
 #include "internal.h"
 
+#if defined(_WIN32)
+#include "dui/Utils/StringConvert.h"
+#endif
+
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -79,6 +83,21 @@ void write_chunk(std::vector<uint8_t> &out, const char *type,
     out.insert(out.end(), payload.begin(), payload.end());
     const uint32_t crc = crc32_of(out.data() + start, out.size() - start);
     put_u32(out, crc);
+}
+
+/* Opens `path` for binary writing.  Paths cross the ABI as UTF-8 (dui's own
+ * convention, and what SWIMDUI_IMAGE holds), but MSVC's fopen() interprets the
+ * bytes in the ANSI code page: a snapshot path with a non-ASCII character (a
+ * user's Desktop, say) would fail to open.  Windows therefore converts to
+ * UTF-16 and uses the wide call. */
+std::FILE *open_binary(const std::string &path)
+{
+#if defined(_WIN32)
+    const std::wstring wide = ui::StringConvert::UTF8ToWString(path);
+    return ::_wfopen(wide.c_str(), L"wb");
+#else
+    return std::fopen(path.c_str(), "wb");
+#endif
 }
 
 } // namespace
@@ -160,7 +179,7 @@ bool write_png(const std::string &path, const void *pixels, int32_t width,
     write_chunk(out, "IDAT", zlib);
     write_chunk(out, "IEND", std::vector<uint8_t>());
 
-    std::FILE *file = std::fopen(path.c_str(), "wb");
+    std::FILE *file = open_binary(path);
     if (file == nullptr)
     {
         return false;

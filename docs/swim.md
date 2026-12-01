@@ -10,7 +10,7 @@
 > (`Swim emit`), but you never need to (and should not) edit it directly.
 
 Memory management is **Swift-style ARC**: every heap object carries an
-atomically updated reference count (`runtime/swimrt.c`), value types are copied
+atomically updated reference count (`runtime/swimrt*.c`), value types are copied
 on store, and there is no tracing GC and no cycle collector.
 
 ```swift
@@ -67,7 +67,8 @@ Repository: <https://github.com/steveriemannx/Swim>
   conditional compilation (`#if`/`#available`, `-D` flags), nested types,
   custom operators with `precedencegroup`s, and more.
 - **Direct C backend**: the compiler emits portable C11 and invokes the system
-  C compiler (`cc`/`clang`/`gcc`). No Nim toolchain and no intermediate
+  C compiler (`cc`/`clang`/`gcc`, or MSVC `cl.exe` on Windows). No other
+  toolchain and no intermediate
   language are involved. Generated programs link a small C runtime
   (`runtime/swimrt*.c`).
 - **Swift-style atomic ARC**: reference counts are updated with C11 atomics, so
@@ -76,13 +77,18 @@ Repository: <https://github.com/steveriemannx/Swim>
   store; reference types (classes, closures) are retained. `weak`/`unowned`
   references and class `deinit` are supported. There is no tracing garbage
   collector and no cycle collector, exactly like Swift ARC.
-- **Native modules**: a built-in module may be backed by C that lives outside
-  the language.  SwimUI uses this for its GUI: `import Dui` binds the
-  cross-platform [dui](https://github.com/rhett-lee/dui) library through a
-  small C shim compiled into the program plus a shared native library, and
-  `import SwimUI` is a SwiftUI-shaped layer written *in Swim* on top of it.
-  The mechanism is documented in [internals.md](internals.md) and the module
-  in [dui.md](dui.md).
+- **Foreign functions (`@extern`)**: a Swim module may bind C with bodyless
+  `@extern("c_symbol")` declarations, and a `<Module>.link` sidecar names the C
+  sources, include directories, libraries and (POSIX) rpath that importing it
+  adds to the build; on Windows the link spec's library directory supplies the
+  import library and the DLL is resolved at run time.  SwimUI uses this for its
+  GUI: `examples/ui/Dui.sw` declares the
+  raw functions of the cross-platform [dui](https://github.com/rhett-lee/dui)
+  binding, `Dui.link` compiles the small C shim into the program and links the
+  shared native library, and `import SwimUI` is a SwiftUI-shaped layer written
+  *in Swim* on top of it.  The mechanism is documented in
+  [internals.md](internals.md#extern-declarations-and-link-specifications), the
+  module in [dui.md](dui.md).
 - **Broader standard library**: array/string range slicing, `zip`,
   `compactMap`/`flatMap`, Set algebra (`union`, `intersection`,
   `subtracting`, `isSubset(of:)`, ...), `Dictionary.mapValues`/`filter`,
@@ -111,8 +117,14 @@ Repository: <https://github.com/steveriemannx/Swim>
 - **Multi-file modules**: `import Foo` resolves `Foo.sw` next to the source or
   on `SWIM_PATH`; modules are compiled together into one executable.
   `Swim deps` shows the resolved import graph and execution order.
-- **Zero-dependency compiler**: the compiler is pure Python 3 standard library;
-  the runtime is a small, dependency-free C library.
+- **Zero-dependency compiler**: the compiler is written in Swim (`src/swim/`)
+  and bootstrapped by a hand-written C seed compiler (`cseed/`); the runtime is
+  a small, dependency-free C library. No scripting runtime is needed to build or
+  run anything.
+- **Self-hosting**: the compiler is written in Swim and reaches a bootstrap
+  fixed point — the C seed builds stage 1, stage 1 compiles itself into stage 2,
+  and the two stages emit byte-identical C for every compiler source. The full
+  language suite passes against stage 1. See [bootstrap.md](bootstrap.md).
 - **Complete toolchain**: `run` / `build` / `check` / `emit` / `deps` / `new` /
   `test`; build caching makes repeated runs take about 0.1 s.
 - **MIT licensed and fully original**: the compiler and runtime are independent
@@ -124,11 +136,12 @@ Repository: <https://github.com/steveriemannx/Swim>
 Swim **does not use any code from the Swift repository (swiftlang/swift) or the
 Swift standard library**:
 
-- The compiler in `src/swimc/` is a brand-new Python implementation: lexer,
-  recursive-descent/Pratt parser, type system and C code generator are all
-  original. It does not depend on a Swift toolchain and does not copy Swift
-  sources. The static checker and the C backend are pure-Python/C and do not
-  depend on any other language toolchain.
+- The compiler is a brand-new implementation: the self-hosted compiler in
+  `src/swim/` implements the lexer, recursive-descent/Pratt parser, type
+  system, static checker and C code generator, and the hand-written C seed
+  compiler in `cseed/` implements the same pipeline in C so the compiler can be
+  bootstrapped with nothing but a C compiler. Both are original and depend on
+  no other language toolchain.
 - The runtime in `runtime/swimrt*.c` is an original C library; generated
   programs only depend on it and the C standard library.
 - At the language-design level, Swim follows Swift's syntax conventions
@@ -138,38 +151,63 @@ Swift standard library**:
 - The project is released under the MIT license (see [LICENSE](../LICENSE)) and
   contains no Swift project copyright files or third-party Swift code.
 
-The whole repository is: a Python compiler, a C runtime, examples, tests,
-documentation and editor grammar definitions.
+The whole repository is: a C seed compiler, a Swim compiler, a C runtime,
+examples, tests, documentation and editor grammar definitions.
 
 ## Installation
 
-Requirements:
+Requirements: **a C11 compiler** and either a POSIX **`sh`** (macOS, Linux,
+FreeBSD) or **PowerShell 5.1 + CMD** with **MSVC** (Windows) — no scripting
+runtime, no package manager. The compiler is bootstrapped from source by the
+hand-written C seed compiler.
 
 1. **A C11 compiler**: `clang` or `gcc` (on macOS the `cc` that ships with the
-   Command Line Tools is enough).
-2. **Python 3.9+** (only for the compiler; standard library is enough)
+   Command Line Tools is enough), or MSVC `cl.exe` x64 on Windows.
+2. **The platform shell**: `sh` for the `bin/Swim` launcher and the `.sh`
+   build/test scripts; PowerShell 5.1 and CMD for the `.ps1` scripts and
+   `bin\Swim.cmd` on Windows.
 
 Verify your environment:
 
 ```console
 $ cc --version
 Apple clang version 21.0.0
-$ python3 --version
-Python 3.14.4
 ```
 
-Run directly from a checkout (no installation needed):
+Build the compiler and run a program (no installation needed):
+
+POSIX:
 
 ```console
+$ make bootstrap               # cc -> cseed -> stage 1 -> stage 2 + fixed point
 $ ./bin/Swim run examples/hello.sw
 ```
 
-Install into your `PATH` (creates a symlink in `PREFIX/bin`, default
-`/usr/local`):
+Windows (x64 Developer PowerShell):
+
+```powershell
+PS> powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap-from-c.ps1
+PS> .\bin\Swim.cmd run examples\hello.sw
+```
+
+`bin/Swim` / `bin\Swim.cmd` also bootstrap the compiler on first use, so the
+second line works on its own from a fresh checkout.
+
+Install into your `PATH`:
+
+POSIX (creates a symlink in `PREFIX/bin`, default `/usr/local`):
 
 ```console
 $ ./install.sh                 # or: PREFIX=$HOME/.local ./install.sh
 $ Swim version
+```
+
+Windows (`install.ps1` bootstraps, optionally writes a launcher shim, and prints
+the `setx PATH` command — it never edits `PATH`):
+
+```powershell
+PS> powershell -ExecutionPolicy Bypass -File install.ps1
+PS> powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDir $HOME\bin
 ```
 
 ## Quick start
@@ -575,33 +613,50 @@ module import graph for main.sw (execution order, dependencies first):
      imports: Greeter -> Greeter.sw
 ```
 
-### 3. Native modules
+### 3. Foreign functions (`@extern`)
 
-A *native module* is a built-in module name whose implementation is C instead
-of Swim.  `import Dui` is the one this repository ships: the compiler records
-the import, includes the module's shim header in the generated C, compiles the
-shim source into the program and links the binding library (`libswimdui`,
-built from `native/`).  The Swift-facing functions are declared in
-`src/swimc/native_dui.py`, so the checker type-checks them and the generator
-emits direct C calls.
+A module binds a C library with bodyless declarations:
+
+```swift
+@extern("swimdui_sw_log")
+func duiLog(_ message: String)
+
+@extern("swimdui_sw_window")
+func duiWindow(title: String, width: Int, height: Int, background: Int,
+               decorations: Int, onClosed: () -> Void) -> Int
+```
+
+The declarations are ordinary type-checked functions (labels, argument types,
+return-type inference), so the generator emits direct C calls.  A sidecar
+`<Module>.link` next to the module says how the C side is built and linked
+(extra C sources, `-I`, `-l`, `-L`, rpath); `import Dui` is the binding this
+repository ships (`examples/ui/Dui.sw` + `Dui.link` + `runtime/swimdui.c` +
+`native/`).  Every argument and the result cross the C boundary as a
+`SwimValue`, so the shim adapts to a typed ABI in C.
 
 The retired Nim-era names (`Nimx`, `Zeta`) are rejected with a message that
-points at `Dui`.  See [internals.md](internals.md), section "Add a native
-module", for how a module is wired into the compiler.
+points at `Dui`.  See [internals.md](internals.md#extern-declarations-and-link-specifications).
 
 ## How it works
 
 ```
  .sw source files (one or more; imports resolved first)
-   │  modules.py   resolve imports, load dependencies, merge ASTs
-   │  lexer.py     tokenize Swift syntax (including string interpolation)
-   │  parser.py    recursive descent → AST
-   │  types.py     collect types/functions/members, build symbol tables
-   │  checker.py  : pure-Python static checking and diagnostics
-   │  codegen_c.py : AST -> C source + runtime type/registration metadata
+   │  modules.sw   resolve imports, load dependencies, merge ASTs
+   │  lexer.sw     tokenize Swift syntax (including string interpolation)
+   │  parser.sw    recursive descent → AST
+   │  types.sw     collect types/functions/members, build symbol tables
+   │  checker.sw   static checking and diagnostics
+   │  codegen.sw   AST -> C source + runtime type/registration metadata
    ▼
- .c file ──► C compiler (cc/clang/gcc) ──► native executable (linked with swimrt)
+ .c file ──► C compiler (cc/clang/gcc, or MSVC cl.exe) ──► native executable (linked with swimrt)
 ```
+
+There is one implementation of the language: the compiler in `src/swim/`,
+written in Swim (the normal toolchain, with the full static checker).  The
+hand-written C seed compiler in `cseed/` mirrors the same pipeline in C so the
+compiler can be bootstrapped with nothing but a C compiler; it compiles valid
+source only and skips the richer diagnostics ([bootstrap.md](bootstrap.md),
+[cseed.md](cseed.md)).
 
 - Generated programs always have the same structure: type declarations →
   global variables → forward declarations → procedure definitions → top-level
@@ -639,10 +694,21 @@ int main(int argc, char** argv) {
     SwimGlobalSet(0, t1);
     ...
     t4 = SwimConcat(3, SwimCStr("Hello, "), SwimStr(t5), SwimCStr("!"));
-    t3 = SwimCallGlobal("print", "_", 1, (SwimValue[]){ t4 });
+    t3 = SwimCallGlobalVN("print", "_", 1, t4);
+    SWIM_TEMP_CLEANUP(t4);
+    SWIM_FRAME_CLEANUP(__fr);
     return 0;
 }
 ```
+
+The emitted C is deliberately conservative so that `cc`, `clang`, `gcc` and
+MSVC `cl.exe` all accept it: no compound literals and no designated
+initializers.  Call sites use the `*VN` variadic wrappers (here
+`SwimCallGlobalVN`), which build the argument array inside the runtime, and the
+`SWIM_*_CLEANUP` macros are no-ops where GCC/Clang's `cleanup` attribute
+already releases the value, while on MSVC the code generator emits them
+explicitly before returns and at scope ends.  See
+[internals.md](internals.md#the-host-platform-layer-and-msvc-compatible-c).
 
 ## Memory management (ARC)
 
@@ -651,7 +717,9 @@ implemented entirely in the C runtime:
 
 - Every heap object starts with an `_Atomic int64_t` reference count that is
   updated with C11 atomic operations (`relaxed` increments, acquire/release
-  decrements). This is the same model as Swift's ARC; objects can be shared
+  decrements) — on MSVC, where `<stdatomic.h>` is unavailable, the
+  `_Interlocked*64` intrinsics in `runtime/swimrt.h` provide the same
+  semantics. This is the same model as Swift's ARC; objects can be shared
   between threads.
 - `class` instances and closures are reference types: assignment retains them.
   `struct`, `enum`, `String`, arrays, dictionaries, sets, tuples, optionals and
@@ -675,72 +743,114 @@ implemented entirely in the C runtime:
   frame pointer and retain it. `defer` blocks run on normal scope exit, on
   `return`, and while exceptions unwind.
 - Frames and temporaries are released with `__attribute__((cleanup))` on
-  normal control flow. (Unlike Swift, a `setjmp`/`longjmp` exception unwind
-  cannot run C cleanup handlers; the runtime runs `defer` blocks explicitly,
-  but temporaries in the unwound C frames are not released. Programs that
-  throw very frequently in long-running loops should be aware of this.)
+  normal control flow under GCC/Clang; on MSVC the code generator emits the
+  matching explicit `SWIM_FRAME_CLEANUP`/`SWIM_TEMP_CLEANUP` calls. (Unlike
+  Swift, a `setjmp`/`longjmp` exception unwind cannot run C cleanup handlers;
+  the runtime runs `defer` blocks explicitly, but temporaries in the unwound C
+  frames are not released. Programs that throw very frequently in long-running
+  loops should be aware of this.)
 
 ## Project layout
 
 ```
-Swim/
-├── bin/Swim                  # launcher (Python compiler entry point)
-├── src/swimc/                # compiler (Python, standard library only)
-│   ├── lexer.py              # lexer
-│   ├── parser.py             # recursive-descent parser
-│   ├── modules.py            # import resolution / multi-file merging
-│   ├── ast_nodes.py          # AST nodes
-│   ├── types.py              # type system / symbol tables / registry
-│   ├── checker.py            # static semantic checks (pure Python)
-│   ├── codegen_c.py          # direct C backend (AST -> C + type metadata)
-│   ├── cli.py                # command line interface
-│   └── errors.py             # diagnostics
+SwimUI/
+├── bin/
+│   ├── Swim                  # POSIX sh launcher (execs the bootstrapped compiler)
+│   └── Swim.cmd              # Windows/CMD launcher (execs swim.exe)
+├── src/swim/                 # the compiler, written in Swim (the toolchain)
+│   ├── main.sw cli.sw        # entry point / run/build/check/emit/deps/version
+│   ├── lexer.sw token.sw     # lexer + #if preprocessor
+│   ├── parser.sw ast.sw      # recursive-descent/Pratt parser and AST nodes
+│   ├── modules.sw            # import resolution / multi-file merging
+│   ├── types.sw              # type system / symbol tables / registry
+│   ├── checker.sw            # static semantic checks and diagnostics
+│   ├── codegen.sw            # direct C backend (AST -> C + type metadata)
+│   └── *_dump.sw             # token/AST/registry dumps for differential tests
+├── cseed/src/                # hand-written C bootstrap seed compiler
+│   ├── lexer.c parser.c ast.c
+│   ├── types.c codegen.c modules.c
+│   ├── proc.c                # host platform layer (POSIX + Win32)
+│   └── dump.c main.c util.c
+├── scripts/
+│   ├── bootstrap-from-c.sh   # cc -> cseed -> stage 1 -> stage 2 + fixed point
+│   └── bootstrap-from-c.ps1  # the same chain with MSVC (Windows)
 ├── runtime/                  # atomic-ARC C runtime + Swift-style library
-│   ├── swimrt.h              #   public runtime ABI
+│   ├── swimrt.h              #   public runtime ABI (POSIX + MSVC macros)
 │   ├── swimrt_core.c         #   objects/ARC/values/printing/operators
 │   ├── swimrt_collections.c  #   arrays/dicts/sets/iteration/sorting
 │   ├── swimrt_call.c         #   dispatch/members/subscripts/registration
 │   ├── swimrt_builtin.c      #   Swift-style standard library
-│   └── swimrt_error.c        #   exceptions and `defer` scopes
-├── tests/                    # end-to-end tests (41 programs + 30 error cases)
-│   ├── run_tests.py
-│   ├── cases/                # single-file .sw programs
+│   ├── swimrt_error.c        #   exceptions and `defer` scopes
+│   ├── swimrt_system.c       #   files/dirs/env/processes/argv
+│   └── swimdui.c             #   the Dui binding's SwimValue <-> C ABI shim
+├── tests/                    # end-to-end tests (89 tests)
+│   ├── run_tests.sh          # POSIX sh test runner (no scripting runtime)
+│   ├── run_tests.ps1         # Windows test runner (same cases, PowerShell 5.1)
+│   ├── binding_test.sh       # headless GUI suite (14 checks)
+│   ├── binding_test.ps1      # the same GUI suite on Windows
+│   ├── cases/                # single-file .sw programs (+ optional .flags)
 │   ├── projects/             # multi-file projects (main.sw + modules)
+│   ├── extern/               # a module with @extern + .link + C code
 │   ├── expected/             # expected output
-│   └── errors/               # expected compile failures
-├── examples/                 # getting-started examples
+│   ├── errors/               # expected compile failures
+│   └── bootstrap/            # C seed differential harnesses (sh + cseed_diff.ps1)
+├── examples/                 # getting-started and UI examples
 ├── docs/                     # language reference and implementation notes
 ├── editors/vscode/Swim/      # VS Code syntax highlighting extension
-├── install.sh
+├── install.sh                # POSIX install (symlink)
+├── install.ps1               # Windows install (bootstrap + launcher shim)
+├── .github/workflows/ci.yml  # POSIX matrix (macOS/Linux/FreeBSD) + Windows MSVC
 ├── LICENSE                   # MIT
 └── README.md
 ```
 
 ## Testing
 
+POSIX:
+
 ```console
-$ python3 tests/run_tests.py            # run all end-to-end tests in parallel
-$ python3 tests/run_tests.py -v         # more detail
-$ python3 tests/run_tests.py --filter optional
-$ python3 tests/run_tests.py --update   # regenerate expected output
+$ make test                             # run all end-to-end tests
+$ sh tests/run_tests.sh --verbose       # more detail
+$ sh tests/run_tests.sh --filter optional
 $ Swim test                             # same, from the repository
 ```
 
-Currently **74/74 tests pass**, covering: basic types and control flow,
-functions and closures, optionals, collections, structs, classes and
-inheritance, enums and pattern matching, protocols and generics, error
-handling, string APIs, `@main`, multi-file module imports, weak/unowned
-references and `deinit`, plus 30 compile error diagnostics.
+Windows (same cases, projects and expected files):
+
+```console
+PS> powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1
+PS> powershell -File tests\run_tests.ps1 -Swim build\cseed-stage1\swim.exe
+PS> powershell -File tests\run_tests.ps1 -Filter optional -Verbose
+```
+
+Currently **89/89 tests pass** (POSIX shell on macOS, and the same suite is
+covered by Linux/FreeBSD CI; the PowerShell runner runs the same cases on
+Windows CI), covering:
+basic types and control flow, functions and closures, optionals, collections,
+structs, classes and inheritance, enums and pattern matching, protocols and
+generics, error handling, string APIs, `@main`, multi-file module imports,
+`@extern` + `.link`, weak/unowned references and `deinit`, plus 39 compile
+error diagnostics.
+
+The compiler is bootstrap-verified, and the C seed is differentially verified
+against it:
+
+```console
+$ make bootstrap      # cc -> cseed -> stage 1 -> tests -> stage 2 fixed point
+$ make cseed-diff     # the seed vs the compiler: tokens, AST dumps, emitted C
+```
 
 ## Differences from Swift / limitations
 
 Swim is not a complete implementation of Swift, nor a Swift compiler. Explicit
 limitations:
 
-- **Native modules are C only**: a native module is a built-in name backed by
-  a C library (`import Dui` for the GUI of this repository); arbitrary foreign
-  code cannot be imported from a `.sw` file, and the Nim-era names are
-  rejected.
+- **Foreign functions need a C shim**: `@extern` declarations cross the C
+  boundary as `SwimValue` (the runtime's dynamic value), so a library whose ABI
+  is not already `SwimValue`-shaped is reached through a small C shim (as
+  `runtime/swimdui.c` adapts `libswimdui`); declarations cannot be generic,
+  variadic, `inout` or have defaults, and extern names cannot be overloaded.
+  The Nim-era module names are rejected.
 - **Not supported** (they produce compile errors): `async`/`await`,
   `associatedtype` / generic protocols, dynamic protocol existentials (`any P`
   as a variable type), `Any` type erasure, property wrappers, and Nim
@@ -761,9 +871,10 @@ limitations:
   break them with `weak`/`unowned` properties, and use `deinit` for cleanup.
 - **No package manager**: modules are source files resolved from directories /
   `SWIM_PATH`; dependencies are never downloaded automatically.
-- **Foreign code stays behind a native module**: a `.sw` file never contains
-  C or C++ code.  Native modules (`import Dui`) are the supported way to reach
-  a C library; see [internals.md](internals.md).
+- **Foreign code stays behind `@extern` declarations**: a `.sw` file never
+  contains C or C++ code.  `@extern` declarations plus a `.link` sidecar (as in
+  `import Dui`) are the supported way to reach a C library; see
+  [internals.md](internals.md#extern-declarations-and-link-specifications).
 - Declarations across modules share a flat namespace; duplicate same-name
   types/global variables/same-signature functions in different files are
   compile errors (same-name overloads with different signatures are allowed).

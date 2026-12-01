@@ -1,0 +1,1 @@
+an '@extern' declaration has no body; the C function is linked from the module's .link file

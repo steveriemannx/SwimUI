@@ -1,0 +1,21 @@
+# Dui.link -- what `import Dui` adds to a program's build: the C shim is
+# compiled into the program and the native binding is linked.
+#
+# This file is the second half of `Dui.sw`: the `.sw` module says which C
+# functions the Swim side may call (`@extern`), this sidecar says where the C
+# comes from.  Paths are relative to this file; every key may be repeated.
+#
+#   source          C source compiled into the program (the SwimValue shim)
+#   include         extra -I directory (the flat C ABI header of the binding)
+#   library         -l<name>
+#   library_dir     -L directory (and the rpath of the linked program)
+#   library_dir_env environment variable that overrides library_dir
+#
+# See docs/internals.md ("Extern declarations") and docs/dui.md.
+
+source = ../../runtime/swimdui.c
+include = ../../native/include
+
+library = swimdui
+library_dir = ../../build/native
+library_dir_env = SWIMDUI_LIB_DIR

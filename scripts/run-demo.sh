@@ -17,6 +17,7 @@
 #   SWIMDUI_RESOURCE_DIR  dui's theme resources      (build/native/resources)
 #   SWIM_PATH             where the SwimUI module is (examples/ui)
 # and, for snapshots, the two test hooks the binding reads at run time:
+#   SWIM_BIN              the compiler to use       (bin/Swim)
 #   SWIMDUI_IMAGE         write a PNG of the window there
 #   SWIMDUI_QUIT_MS       close the window after that many milliseconds
 #
@@ -25,7 +26,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-SWIM="$ROOT/bin/Swim"
+SWIM="${SWIM_BIN:-$ROOT/bin/Swim}"
 
 PROGRAM="$ROOT/examples/ui/LibraryApp.sw"
 SNAPSHOT=""

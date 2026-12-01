@@ -7,45 +7,48 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdarg.h>
-#include <stdatomic.h>
+#if defined(__APPLE__) || defined(__linux__)
 #include <execinfo.h>
+#define SWIM_HAVE_BACKTRACE 1
+#endif
 
 /* ================================================================== */
 /* Primitive type descriptors                                          */
 /* ================================================================== */
-SwimType SwimType_Void = { "Void", SWIM_KIND_VOID, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Int = { "Int", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Double = { "Double", SWIM_KIND_DOUBLE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Bool = { "Bool", SWIM_KIND_BOOL, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Char = { "Character", SWIM_KIND_CHAR, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_String = { "String", SWIM_KIND_STRING, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Array = { "Array", SWIM_KIND_ARRAY, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Dict = { "Dictionary", SWIM_KIND_DICT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Set = { "Set", SWIM_KIND_SET, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Optional = { "Optional", SWIM_KIND_OPTIONAL, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Tuple = { "Tuple", SWIM_KIND_TUPLE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Range = { "Range", SWIM_KIND_RANGE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Closure = { "Closure", SWIM_KIND_CLOSURE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Any = { "Any", SWIM_KIND_ANY, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Int8 = { "Int8", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Int16 = { "Int16", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Int32 = { "Int32", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Int64 = { "Int64", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_UInt = { "UInt", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_UInt8 = { "UInt8", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_UInt16 = { "UInt16", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_UInt32 = { "UInt32", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_UInt64 = { "UInt64", SWIM_KIND_INT, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Float32 = { "Float", SWIM_KIND_DOUBLE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Generic = { "T", SWIM_KIND_ANY, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Frame = { "Frame", SWIM_KIND_FRAME, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Meta = { "Type", SWIM_KIND_TYPE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-SwimType SwimType_Weak = { "Weak", SWIM_KIND_WEAK, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+SwimType SwimType_Void = SWIM_TYPEDESC_INIT("Void", SWIM_KIND_VOID);
+SwimType SwimType_Int = SWIM_TYPEDESC_INIT("Int", SWIM_KIND_INT);
+SwimType SwimType_Double = SWIM_TYPEDESC_INIT("Double", SWIM_KIND_DOUBLE);
+SwimType SwimType_Bool = SWIM_TYPEDESC_INIT("Bool", SWIM_KIND_BOOL);
+SwimType SwimType_Char = SWIM_TYPEDESC_INIT("Character", SWIM_KIND_CHAR);
+SwimType SwimType_String = SWIM_TYPEDESC_INIT("String", SWIM_KIND_STRING);
+SwimType SwimType_Array = SWIM_TYPEDESC_INIT("Array", SWIM_KIND_ARRAY);
+SwimType SwimType_Dict = SWIM_TYPEDESC_INIT("Dictionary", SWIM_KIND_DICT);
+SwimType SwimType_Set = SWIM_TYPEDESC_INIT("Set", SWIM_KIND_SET);
+SwimType SwimType_Optional = SWIM_TYPEDESC_INIT("Optional", SWIM_KIND_OPTIONAL);
+SwimType SwimType_Tuple = SWIM_TYPEDESC_INIT("Tuple", SWIM_KIND_TUPLE);
+SwimType SwimType_Range = SWIM_TYPEDESC_INIT("Range", SWIM_KIND_RANGE);
+SwimType SwimType_Closure = SWIM_TYPEDESC_INIT("Closure", SWIM_KIND_CLOSURE);
+SwimType SwimType_Any = SWIM_TYPEDESC_INIT("Any", SWIM_KIND_ANY);
+SwimType SwimType_Int8 = SWIM_TYPEDESC_INIT("Int8", SWIM_KIND_INT);
+SwimType SwimType_Int16 = SWIM_TYPEDESC_INIT("Int16", SWIM_KIND_INT);
+SwimType SwimType_Int32 = SWIM_TYPEDESC_INIT("Int32", SWIM_KIND_INT);
+SwimType SwimType_Int64 = SWIM_TYPEDESC_INIT("Int64", SWIM_KIND_INT);
+SwimType SwimType_UInt = SWIM_TYPEDESC_INIT("UInt", SWIM_KIND_INT);
+SwimType SwimType_UInt8 = SWIM_TYPEDESC_INIT("UInt8", SWIM_KIND_INT);
+SwimType SwimType_UInt16 = SWIM_TYPEDESC_INIT("UInt16", SWIM_KIND_INT);
+SwimType SwimType_UInt32 = SWIM_TYPEDESC_INIT("UInt32", SWIM_KIND_INT);
+SwimType SwimType_UInt64 = SWIM_TYPEDESC_INIT("UInt64", SWIM_KIND_INT);
+SwimType SwimType_Float32 = SWIM_TYPEDESC_INIT("Float", SWIM_KIND_DOUBLE);
+SwimType SwimType_Generic = SWIM_TYPEDESC_INIT("T", SWIM_KIND_ANY);
+SwimType SwimType_Frame = SWIM_TYPEDESC_INIT("Frame", SWIM_KIND_FRAME);
+SwimType SwimType_Meta = SWIM_TYPEDESC_INIT("Type", SWIM_KIND_TYPE);
+SwimType SwimType_Weak = SWIM_TYPEDESC_INIT("Weak", SWIM_KIND_WEAK);
 static const SwimFieldDesc swim_kv_fields[] = {
-    { "key", &SwimType_Any }, { "value", &SwimType_Any }
+    { "key", &SwimType_Any, 0, 0, 0 },
+    { "value", &SwimType_Any, 0, 0, 0 }
 };
-SwimType SwimType_KeyValue = { "Tuple", SWIM_KIND_TUPLE, 0, 0, 0, 0, 2,
-                               swim_kv_fields, 0, 0, 0 };
+SwimType SwimType_KeyValue =
+    SWIM_TYPEDESC_FIELDS_INIT("Tuple", SWIM_KIND_TUPLE, 2, swim_kv_fields);
 
 /* ================================================================== */
 /* Allocation, ARC                                                     */
@@ -56,7 +59,7 @@ SwimObj* swim_alloc(SwimType* t, size_t size) {
         fprintf(stderr, "swim: out of memory\n");
         exit(1);
     }
-    atomic_store_explicit(&o->rc, 1, memory_order_relaxed);
+    SWIM_ATOMIC_INIT(&o->rc, 1);
     o->type = t;
     return o;
 }
@@ -71,7 +74,7 @@ SwimValue SwimVoid(void) {
 
 void SwimRetain(SwimValue v) {
     if (v == NULL) return;
-    atomic_fetch_add_explicit(&v->rc, 1, memory_order_relaxed);
+    SWIM_ATOMIC_INC(&v->rc);
 }
 
 SwimValue SwimInt(int64_t x) {
@@ -230,13 +233,13 @@ static void swim_run_deinit(SwimObj* o) {
 void SwimRelease(SwimValue v) {
     if (v == NULL) return;
     if (v == (SwimValue)swim_void_singleton) return;
-    if (atomic_fetch_sub_explicit(&v->rc, 1, memory_order_acq_rel) != 1) return;
+    if (SWIM_ATOMIC_DEC(&v->rc) != 0) return;
     if (v->destroying) return; /* a release during this object's own deinit */
     if (v->type->kind == SWIM_KIND_CLASS) {
         /* Swift semantics: weak references are zeroed before deinit runs. */
         swim_zero_weak_refs(v);
         swim_run_deinit(v);
-        if (atomic_load_explicit(&v->rc, memory_order_acquire) != 0) {
+        if (SWIM_ATOMIC_LOAD(&v->rc) != 0) {
             v->destroying = 0; /* resurrected by user code: keep it alive */
             return;
         }
@@ -613,12 +616,6 @@ static void swim_format_double(double v, SwimBuf* out) {
 /* ================================================================== */
 /* Description / printing                                              */
 /* ================================================================== */
-static SwimValue swim_prop_get(SwimType* t, const char* name) {
-    for (int i = 0; i < t->prop_count; i++) {
-        if (strcmp(t->props[i].name, name) == 0) return NULL; /* found */
-    }
-    return NULL;
-}
 
 void SwimDescribeWith(SwimValue v, SwimBuf* out, int depth) {
     static int guard = 0;
@@ -902,7 +899,6 @@ int SwimValuesEqual(SwimValue a, SwimValue b) {
         return SwimToDouble(a) == SwimToDouble(b);
     if ((ka == SWIM_KIND_CHAR && kb == SWIM_KIND_STRING) ||
         (ka == SWIM_KIND_STRING && kb == SWIM_KIND_CHAR)) {
-        SwimKind ck = ka == SWIM_KIND_CHAR ? ka : kb;
         SwimValue cv = ka == SWIM_KIND_CHAR ? a : b;
         SwimValue sv = ka == SWIM_KIND_CHAR ? b : a;
         if (((SwimStringObj*)sv)->len == 1)
@@ -1179,12 +1175,11 @@ SwimValue SwimBinary(const char* op, SwimValue a, SwimValue b) {
     a = SwimDeref(a);
     b = SwimDeref(b);
     if (a && b) {
-        SwimFn user = SwimFindOperator("infix", op, 2,
-                                       (SwimValue[]){a, b});
-        if (user) {
-            SwimValue argv[2] = {a, b};
-            return user(NULL, 2, argv);
-        }
+        SwimValue opargs[2];
+        opargs[0] = a;
+        opargs[1] = b;
+        SwimFn user = SwimFindOperator("infix", op, 2, opargs);
+        if (user) return user(NULL, 2, opargs);
     }
     if (strcmp(op, "==") == 0) return SwimBool(SwimValuesEqual(a, b));
     if (strcmp(op, "!=") == 0) return SwimBool(!SwimValuesEqual(a, b));
@@ -1450,6 +1445,15 @@ SwimValue SwimCoerceOwned(SwimValue v, const SwimType* t) {
 
 SwimValue SwimCast(SwimValue v, const SwimType* t, int mode) {
     v = SwimDeref(v);
+    /* Swift's `as?` / `as!` flatten an optional source: `x as? T` casts the
+     * payload, so an `Int?` matching `Int` yields `Int?` (one level), not
+     * `Int??`.  Without this the result of `x as? M` on an optional-typed
+     * variable is an optional box, and `if let` binds the box instead of the
+     * value (every member read on it then yields nil). */
+    if (v != NULL && v->type->kind == SWIM_KIND_OPTIONAL) {
+        SwimOptionalObj* opt = (SwimOptionalObj*)v;
+        v = opt->has ? SwimDeref(opt->value) : NULL;
+    }
     int ok = swim_type_matches(v, (SwimType*)t);
     if (mode == 0) return SwimBool(ok);        /* is */
     if (!ok) {
@@ -1525,11 +1529,13 @@ void SwimRegisterDeinit(SwimType* t, SwimFn fn) { t->deinit = fn; }
 /* ================================================================== */
 void SwimFatalFmt(const char* fmt, ...) {
     fflush(stdout);
+#ifdef SWIM_HAVE_BACKTRACE
     if (getenv("SWIM_TRACE")) {
         void* frames[32];
         int n = backtrace(frames, 32);
         backtrace_symbols_fd(frames, n, 2);
     }
+#endif
     va_list ap;
     va_start(ap, fmt);
     fputs("Error: unhandled exception: ", stderr);

@@ -10,22 +10,6 @@
 /* ================================================================== */
 /* helpers                                                             */
 /* ================================================================== */
-static int64_t swim_len(SwimValue v) {
-    v = SwimDeref(v);
-    return ((SwimStringObj*)v)->len;
-}
-static const char* swim_data(SwimValue v) {
-    v = SwimDeref(v);
-    return ((SwimStringObj*)v)->data;
-}
-static SwimValue swim_str_of(SwimValue v) { return SwimStr(v); }
-
-static int swim_closure_arg(int argc, SwimValue* argv, SwimValue* out) {
-    if (argc < 1) return 0;
-    *out = SwimDeref(argv[argc - 1]);
-    if (*out == NULL) return 0;
-    return (*out)->type->kind == SWIM_KIND_CLOSURE;
-}
 static SwimValue swim_call1(SwimValue fn, SwimValue a) {
     SwimValue argv[1] = {a};
     return SwimCallValue(fn, 1, argv);
@@ -879,8 +863,11 @@ static SwimValue swim_dict_method(SwimValue recv, const char* name, int argc,
             if (d->entries[i].key && SwimValuesEqual(d->entries[i].key, argv[ik])) {
                 SwimRelease(d->entries[i].key);
                 SwimRelease(d->entries[i].value);
-                d->entries[i].key = NULL;
-                d->entries[i].value = NULL;
+                memmove(d->entries + i, d->entries + i + 1,
+                        (size_t)(d->n - i - 1) * sizeof(SwimDictEntry));
+                d->n--;
+                d->entries[d->n].key = NULL;
+                d->entries[d->n].value = NULL;
                 break;
             }
         }
@@ -1295,6 +1282,10 @@ static SwimValue swim_minmax_builtin(const char* name, int argc,
 
 SwimValue SwimBuiltinCall(const char* name, const char* labels, int argc,
                           SwimValue* argv) {
+    int sys_handled = 0;
+    SwimValue sys_value =
+        SwimSystemBuiltinCall(name, labels, argc, argv, &sys_handled);
+    if (sys_handled) return sys_value;
     if (strcmp(name, "print") == 0) {
         const char* sep = " ";
         const char* term = "\n";
@@ -1347,14 +1338,29 @@ SwimValue SwimBuiltinCall(const char* name, const char* labels, int argc,
         return out;
     }
     if (strcmp(name, "readLine") == 0) {
-        char* line = NULL;
-        size_t cap = 0;
-        ssize_t n = getline(&line, &cap, stdin);
-        if (n < 0) { free(line); return SwimNone(); }
-        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) n--;
-        SwimValue out = SwimSome(SwimString(line, (int64_t)n));
-        free(line);
-        return out;
+        /* Portable replacement for POSIX getline(): read byte by byte and
+         * strip the trailing newline (and a CR from CRLF input). */
+        SwimBuf b;
+        int ch, got = 0;
+        SwimBufInit(&b);
+        while ((ch = fgetc(stdin)) != EOF) {
+            got = 1;
+            if (ch == '\n') break;
+            SwimBufAddChar(&b, (char)ch);
+        }
+        if (!got) {
+            SwimBufFree(&b);
+            return SwimNone();
+        }
+        while (b.len > 0 && b.data[b.len - 1] == '\r') b.len--;
+        if (b.data) b.data[b.len] = '\0';
+        {
+            SwimValue s = SwimString(b.data ? b.data : "", b.len);
+            SwimValue out = SwimSome(s);
+            SwimRelease(s);
+            SwimBufFree(&b);
+            return out;
+        }
     }
     if (strcmp(name, "exit") == 0) {
         fflush(stdout);

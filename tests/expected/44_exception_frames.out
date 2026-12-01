@@ -1,0 +1,6 @@
+inner 7
+inner -1
+typed catch: zero
+after typed catch
+enum catch: bad(arg0: -5)
+after enum catch

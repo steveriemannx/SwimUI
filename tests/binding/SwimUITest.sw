@@ -1,7 +1,7 @@
 // SwimUITest.sw -- drives the SwiftUI-shaped `import SwimUI` layer end to end:
 // state changes, the re-render/patch pass, a button click raised as a pointer
 // would, the text of the mounted dui controls and two snapshots that must
-// differ.  tests/binding_test.py runs it and checks the printed lines.
+// differ.  tests/binding_test.sh runs it and checks the printed lines.
 //
 //   SWIMDUI_IMAGE=build/test/layer.png SWIMDUI_QUIT_MS=6000 \
 //       SWIM_PATH=examples/ui ./bin/Swim run tests/binding/SwimUITest.sw

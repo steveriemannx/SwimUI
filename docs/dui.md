@@ -1,4 +1,4 @@
-# The `Dui` native module
+# The `Dui` module
 
 `Dui` is the native GUI module of SwimUI: a flat, procedural binding of
 [dui](https://github.com/rhett-lee/dui) — the cross-platform C++ UI library that
@@ -10,13 +10,24 @@ A `.sw` file that writes
 import Dui
 ```
 
-gets the functions below.  There are no declarations to import: the compiler
-knows the module (`src/swimc/native_dui.py`), type-checks calls against it like
-any other function, and emits direct calls into the C shim
-(`runtime/swimdui.c`), which in turn calls the shared library `libswimdui`
-(`native/`, ABI in `native/include/swimdui.h`).  The compiler adds the shim to
-the program's C sources and links `-lswimdui` automatically; see
-[internals.md](internals.md#native-modules) for that wiring.
+gets the functions below.  `Dui` is a normal Swim module,
+[`examples/ui/Dui.sw`](../examples/ui/Dui.sw): every function is a bodyless
+`@extern("swimdui_sw_*")` declaration with its Swift-style labels and types, and
+the sidecar [`examples/ui/Dui.link`](../examples/ui/Dui.link) adds the C shim
+(`runtime/swimdui.c`) to the program's C sources and links `-lswimdui`.  The
+compiler treats those declarations like any other function (label/type checking,
+return-type inference) and emits direct C calls into the shim, which in turn
+calls the shared library `libswimdui` (`native/`, ABI in
+`native/include/swimdui.h`).  See
+[internals.md](internals.md#extern-declarations-and-link-specifications) for
+that wiring — the compiler contains no Dui-specific code.
+
+The self-hosted compiler (`src/swim/`) implements `@extern` declarations and
+`.link` sidecars, so `bin/Swim` (POSIX) / `bin\Swim.cmd` (Windows) builds the
+whole UI stack; the C seed in
+`cseed/` only bootstraps that compiler (it compiles `src/swim/*.sw` and nothing
+else), so it never builds a program that imports `Dui`.  See
+[bootstrap.md](bootstrap.md) for the chain.
 
 This is the **raw** layer.  Applications normally use the SwiftUI-shaped view
 layer (`import SwimUI`, `examples/ui/SwimUI.sw`) documented in
@@ -24,7 +35,7 @@ layer (`import SwimUI`, `examples/ui/SwimUI.sw`) documented in
 you use when you want direct control of dui.
 
 ```
- .sw program  ──import Dui──▶  Swim compiler  ──C──▶  runtime/swimdui.c shim
+ .sw program  ──import Dui──▶  Dui.sw (declarations)  ──C──▶  runtime/swimdui.c shim
                                                          │  flat C ABI
                               libswimdui (native/)  ◀──────┘
                                      │
@@ -68,18 +79,30 @@ cmake --install <dui>/build --prefix .dui-prefix
 make native          # = scripts/build-native.sh
 ```
 
-This produces `build/native/libswimdui.<dylib|so|dll>` and stages dui's theme
-resources into `build/native/resources/`.  The compiler looks for the library
-in `build/native` unless `SWIMDUI_LIB_DIR` points elsewhere, and a running
+On Windows (x64 Developer PowerShell, MSVC):
+
+```powershell
+cmake --install <dui>\build --config Release --prefix D:\dui-install
+scripts\build-native.ps1        # or the CMake commands in native/README.md
+```
+
+This produces `build/native/libswimdui.<dylib|so>` (or
+`build\native\swimdui.dll` on Windows) and stages dui's theme resources into
+`build/native/resources/`.  The compiler looks for the library
+in `build/native` unless `SWIMDUI_LIB_DIR` points elsewhere (it overrides the
+`library_dir` of `Dui.link`), and a running
 program finds the theme resources through `SWIMDUI_RESOURCE_DIR` (see
-[Environment variables](#environment-variables)).  `./bin/Swim run` and
-`./bin/Swim build` then work exactly like they do for a console program: the
-compiler compiles `runtime/swimdui.c` into the program, links `-lswimdui` and
-adds an rpath to the library directory, so the executable starts without any
-environment variable (the resources still need to be found at run time).
+[Environment variables](#environment-variables)).  `./bin/Swim run` /
+`.\bin\Swim.cmd run` and their `build` forms then work exactly like they do for
+a console program: the compiler compiles `runtime/swimdui.c` into the program,
+links `-lswimdui` and adds an rpath to the library directory on POSIX, so the
+executable starts without any environment variable (the resources still need to
+be found at run time).  Windows has no rpath: `swimdui.dll` must be next to the
+executable or on `PATH` — see [platforms.md](platforms.md#windows).
 
 The [native binding README](../native/README.md) has the binding's own
-architecture notes and the dui-class ↔ SwiftUI mapping table.
+architecture notes, the four-platform build commands and the dui-class ↔
+SwiftUI mapping table.
 
 ## The application model
 
@@ -336,12 +359,12 @@ dui's controls.  A `Shape` takes its size from the layout, not from text.
 
 | Variable | Read by | Meaning |
 | --- | --- | --- |
-| `SWIMDUI_LIB_DIR` | the compiler | The directory holding `libswimdui`; default `<repo>/build/native`. |
+| `SWIMDUI_LIB_DIR` | the compiler | The directory holding `libswimdui` (the import library on Windows); default `<repo>/build/native`.  It changes the **link** only: at run time POSIX uses the rpath and Windows searches the executable's directory/`PATH`. |
 | `SWIMDUI_RESOURCE_DIR` | the library, at startup | dui's theme resources (`fonts/`, `lang/`, `themes/`).  The native build stages a copy in `build/native/resources/`; the compiled-in fallback is `<DUI_PREFIX>/share/dui/resources`.  Without resources the application cannot start (the binding prints which directory it tried and exits). |
 | `SWIMDUI_IMAGE` (or `SWIMUI_IMAGE`) | the library | Where to write a PNG snapshot of the window; the binding schedules it automatically after the first frames. |
 | `SWIMDUI_QUIT_MS` (or `SWIMUI_QUIT_MS`) | the library | Auto-close the window after that many milliseconds.  Always set this for a non-interactive run. |
 | `SWIMDUI_PIXEL_ORDER` | the library | `"bgra"` forces the snapshot pixel order; the binding already picks it per platform (auto on Windows/Wayland).  Rarely needed. |
-| `DUI_PREFIX` | `native/CMakeLists.txt` and `scripts/build-native.sh` | The installed dui to link against. |
+| `DUI_PREFIX` | `native/CMakeLists.txt`, `scripts/build-native.sh`, `scripts\build-native.ps1` | The installed dui to link against. |
 
 The compiler-level environment (`SWIM_CACHE`, `SWIM_PATH`, `SWIM_CC`) applies to
 every program and is documented in [internals.md](internals.md).
@@ -430,6 +453,15 @@ SWIMDUI_IMAGE=build/example.png SWIMDUI_QUIT_MS=3000 \
 # -> build/example.png
 ```
 
+On Windows:
+
+```powershell
+scripts\build-native.ps1
+$env:SWIMDUI_IMAGE = "build\example.png"
+$env:SWIMDUI_QUIT_MS = "3000"
+.\bin\Swim.cmd run path\to\example.sw
+```
+
 The same program without the two variables is an interactive window for as long
 as the user keeps it open.
 
@@ -498,11 +530,13 @@ anything failed.  Program output goes through `print`/`duiLog`.
 
 - `tests/binding/NativeTest.sw` — a `.sw` program that drives the whole raw
   surface (window, classes, attributes, reads, events, tree edits, snapshot)
-  and prints `ok:`/`FAIL:` lines; `tests/binding_test.py` runs it under
-  `SWIMDUI_IMAGE`/`SWIMDUI_QUIT_MS` and checks the output and the PNGs.
-  `make test-binding` runs it.  The same suite also runs the layer test
+  and prints `ok:`/`FAIL:` lines; `tests/binding_test.sh` /
+  `tests\binding_test.ps1` run it under
+  `SWIMDUI_IMAGE`/`SWIMDUI_QUIT_MS` and check the output and the PNGs.
+  `make test-binding` runs it (14 checks).  The same suite also runs the layer test
   (`tests/binding/SwimUITest.sw`) and the demo; `make test-all` runs it together
-  with the language suite.
+  with the language suite.  It needs a desktop session (or `xvfb-run` with the
+  X11-built dui on Linux) and the native binding built.
 - `tests/native/smoke.c` — the same idea at the C ABI level, with no Swim
   involved:
 
@@ -512,9 +546,20 @@ anything failed.  Program output goes through `print`/`duiLog`.
   SWIMDUI_RESOURCE_DIR=build/native/resources SWIMDUI_QUIT_MS=2000 ./build/smoke
   ```
 
+  On Windows with MSVC:
+
+  ```bat
+  cl /nologo /std:c11 /D_CRT_SECURE_NO_WARNINGS /I native\include tests\native\smoke.c ^
+     /Fe:build\smoke.exe /link /LIBPATH:build\native swimdui.lib
+  set SWIMDUI_RESOURCE_DIR=build\native\resources
+  set SWIMDUI_QUIT_MS=2000
+  build\smoke.exe
+  ```
+
   It prints the ABI/version, builds a window, raises a button click, reads the
-  label back and snapshots the window.  `scripts/build-native.sh` is a
-  prerequisite (it builds the library).
+  label back and snapshots the window.  `scripts/build-native.sh` /
+  `scripts\build-native.ps1` is a prerequisite (it builds the library).  On
+  Windows the DLL must be next to `smoke.exe` or on `PATH`.
 - The demo programs (`examples/ui/`) exercise the same surface through the
-  SwiftUI-shaped layer; `make demo` runs them and `scripts/run-demo.sh
-  --program <file>` runs any one of them.
+  SwiftUI-shaped layer; `make demo` / `scripts\run-demo.ps1` runs them and
+  `scripts/run-demo.sh --program <file>` runs any one of them.

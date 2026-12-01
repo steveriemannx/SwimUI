@@ -1,1 +1,1 @@
-'nimxWindow' was provided by the retired Nimx native module; the direct C backend binds dui through 'import Dui' instead
+'nimxWindow' was provided by the retired Nimx native module; import the 'Dui' module of SwimUI (examples/ui/Dui.sw) for the dui binding instead

@@ -1,6 +1,6 @@
 // NativeTest.sw -- drives the raw `import Dui` surface of the C backend: the
 // window, the control kinds, the attribute setters and getters, events, timers
-// and snapshots.  tests/binding_test.py runs it and checks the printed lines.
+// and snapshots.  tests/binding_test.sh runs it and checks the printed lines.
 //
 //   SWIMDUI_IMAGE=build/test/native.png SWIMDUI_QUIT_MS=4000 \
 //       ./bin/Swim run tests/binding/NativeTest.sw

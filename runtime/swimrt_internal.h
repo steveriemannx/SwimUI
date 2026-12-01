@@ -8,9 +8,23 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
-#include <stdatomic.h>
 
 #define SWIM_NONE ((SwimValue)0)
+
+/* Complete positional initializers for the built-in SwimType descriptors.
+ * Every field is spelled out so the initializers stay MSVC-compatible (no
+ * designated initializers) and warning-free.  Field order mirrors
+ * `struct SwimType` in swimrt.h. */
+#define SWIM_TYPEDESC_INIT(nm, kd)                                           \
+    {                                                                         \
+        nm, kd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, \
+            0, 0, 0, 0, 0, 0, 0                                              \
+    }
+#define SWIM_TYPEDESC_FIELDS_INIT(nm, kd, nf, fs)                            \
+    {                                                                         \
+        nm, kd, 0, 0, 0, 0, nf, fs, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, \
+            0, 0, 0, 0, 0, 0, 0                                             \
+    }
 
 /* ---- dynamic string builder ---------------------------------------- */
 typedef struct SwimBuf {
@@ -96,8 +110,8 @@ SwimValue SwimBindStatic(SwimType* t, const char* name, const char* labels);
 SwimValue SwimBindGlobalFn(const char* name, const char* labels);
 
 /* ---- errors --------------------------------------------------------- */
-void SwimFatalFmt(const char* fmt, ...) __attribute__((noreturn));
-void SwimThrowError(SwimType* t, const char* msg) __attribute__((noreturn));
+SWIM_NORETURN void SwimFatalFmt(const char* fmt, ...) SWIM_PRINTF(1, 2);
+SWIM_NORETURN void SwimThrowError(SwimType* t, const char* msg);
 int SwimValueIsErrorType(SwimValue v, SwimType* t);
 
 /* ---- registration storage ------------------------------------------ */

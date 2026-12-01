@@ -1,10 +1,16 @@
 # The SwiftUI-shaped layer (`examples/ui/SwimUI.sw`)
 
 `import SwimUI` (the module `examples/ui/SwimUI.sw`) gives a declarative,
-SwiftUI-shaped API on top of the `Dui` native module.  It is an ordinary Swim
+SwiftUI-shaped API on top of the raw `Dui` module.  It is an ordinary Swim
 module — the compiler knows nothing about it — and it works in three stages:
 **build** a view tree, **style** it (inheritance and layout context), then
 **mount** it as dui controls and **patch** those controls when state changes.
+
+A program that imports `SwimUI` is a GUI program: it needs the native binding
+built once (Windows, macOS, Linux or FreeBSD — see
+[dui.md](dui.md#requirements-and-build) and
+[platforms.md](platforms.md)); type-checking it needs none of that
+(`make check` / `bin\Swim.cmd check`).
 
 - [A first app](#a-first-app)
 - [How it works](#how-it-works)
@@ -307,12 +313,14 @@ were verified during development:
 Plus the run-time environment variables `SWIMDUI_IMAGE` (where the program
 snapshots itself) and `SWIMDUI_QUIT_MS` (when it closes), and the raw
 `duiRaise`/`duiSet`/`duiGetChecked` functions from `Dui` for anything the helpers
-do not cover.
+do not cover.  These hooks are identical on every platform (`SWIM_PATH` is
+`:`-separated on POSIX and `;`-separated on Windows); `scripts/run-demo.sh` and
+`scripts\run-demo.ps1` set them for you.
 
 Two things to know when asserting on a running window: `duiGetX/Y/Width/Height`
-return **device pixels** (2× on a Retina Mac, so a 390 × 844 window is
-780 × 1688), and a control only has a laid-out frame after a paint — the demos
-force one by passing `SWIMDUI_IMAGE`.
+return **device pixels** (2× on a Retina/High-DPI display, so a 390 × 844 window
+is 780 × 1688 pixels), and a control only has a laid-out frame after a paint —
+the demos force one by passing `SWIMDUI_IMAGE`.
 
 ## Where it differs from SwiftUI
 

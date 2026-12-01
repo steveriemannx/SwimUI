@@ -1,0 +1,142 @@
+name: CI
+
+# SwimUI's four-platform gate, modelled on the upstream Swim workflow:
+#
+#   posix    macOS + Linux (gcc and clang): sh scripts/bootstrap-from-c.sh,
+#            make test, make check, make cseed-diff.  The whole chain is
+#            exercised: cc -> cseed -> Stage 1 -> tests -> Stage 2 ->
+#            byte-identical fixed point, then the differential harnesses.
+#   windows  Windows Server + MSVC (cl.exe), PowerShell 5.1 only, no scripting runtime:
+#            scripts\bootstrap-from-c.ps1, tests\run_tests.ps1,
+#            tests\bootstrap\cseed_diff.ps1 and the bin\Swim.cmd launcher.
+#   freebsd  the base system's clang and POSIX sh in a FreeBSD VM.
+#   sh-lint  dash -n and shellcheck in POSIX mode (stricter than bash).
+#
+# The native `Dui` binding, tests\binding_test.ps1 and scripts\run-demo.ps1 are
+# deliberately NOT in CI: they need a full dui/Skia install (tens of minutes and
+# a few GB), a C++20 toolchain and a desktop session.  They are local/desktop
+# checks: `make native` + `make test-binding` on POSIX, and
+# scripts\build-native.ps1 + tests\binding_test.ps1 on Windows.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    name: ${{ matrix.os }} (${{ matrix.cc }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            cc: clang
+          - os: ubuntu-latest
+            cc: gcc
+          - os: ubuntu-latest
+            cc: clang
+    env:
+      CC: ${{ matrix.cc }}
+      SWIM_CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap from C (tests + fixed point)
+        run: sh scripts/bootstrap-from-c.sh
+
+      - name: make test
+        run: make test
+
+      - name: make check
+        run: make check
+
+      - name: make cseed-diff
+        run: make cseed-diff
+
+  windows:
+    name: windows-latest (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # `shell: powershell` is Windows PowerShell 5.1, the version the scripts
+      # target (not pwsh 7).
+      - name: Bootstrap from C (bootstrap + tests + fixed point)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap-from-c.ps1
+
+      - name: Test suite (tests\run_tests.ps1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1
+
+      - name: C seed differential harness (lexer, parser, codegen contract)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\bootstrap\cseed_diff.ps1
+
+      - name: Launcher smoke test
+        shell: cmd
+        run: bin\Swim.cmd run examples\hello.sw
+
+  freebsd:
+    name: freebsd (VM, POSIX sh)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap + tests inside FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          run: |
+            set -e
+            sh scripts/bootstrap-from-c.sh
+            make test
+            # FreeBSD's make is bmake, which has no GNU make $(shell pwd); pin
+            # ROOT so `make check` points SWIM_PATH into the checkout.
+            make check ROOT="$PWD"
+            make cseed-diff
+
+  sh-lint:
+    name: POSIX sh syntax + shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dash and shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dash shellcheck
+
+      # POSIX scripts (dash is the strictest POSIX sh) ...
+      - name: dash -n (POSIX sh)
+        run: |
+          set -e
+          for f in bin/Swim install.sh scripts/bootstrap-from-c.sh \
+                   tests/run_tests.sh tests/binding_test.sh \
+                   tests/bootstrap/*.sh; do
+            echo "dash -n $f"
+            dash -n "$f"
+          done
+
+      # ... and the two bash drivers keep bash (arrays, [[ ]], BASH_SOURCE).
+      - name: bash -n (build/demo drivers)
+        run: |
+          set -e
+          for f in scripts/build-native.sh scripts/run-demo.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: shellcheck (POSIX and bash)
+        run: |
+          shellcheck -s sh bin/Swim install.sh scripts/bootstrap-from-c.sh \
+            tests/run_tests.sh tests/binding_test.sh tests/bootstrap/*.sh
+          shellcheck -s bash scripts/build-native.sh scripts/run-demo.sh

@@ -316,6 +316,16 @@ static int swim_bind_global(SwimGlobalEntry* e, const char* call_labels,
                 if (strcmp(lab, cl[j]) == 0) { found = i; break; }
             }
         }
+        if (found < 0 && strcmp(cl[j], "_") != 0) {
+            /* Labelled argument out of declaration order (the checker does not
+             * enforce source order): allow any still-unprovided slot whose
+             * label matches. */
+            for (int i = 0; i < np; i++) {
+                if (i == variadic || provided[i] >= 0) continue;
+                const char* lab = i < pcount ? pl[i] : "_";
+                if (strcmp(lab, cl[j]) == 0) { found = i; break; }
+            }
+        }
         if (found < 0) {
             if (variadic >= 0) { provided[va_param] = j; saw_variadic = 1; continue; }
             return 0;
@@ -570,13 +580,7 @@ SwimValue SwimInvokeMethod(SwimValue recv, const char* name,
     SwimMethodEntry* e = swim_find_in(recv->type, name, labels, argc, argv, 0,
                                       0, NULL);
     if (e) return SwimInvokeEntry(e, recv, labels, argc, argv);
-    {
-        SwimValue r = SwimBuiltinMethod(recv, name, labels, argc, argv);
-        if (r == NULL)
-            SwimFatalFmt("type '%s' has no method '%s'", recv->type->name,
-                         name);
-        return r;
-    }
+    return SwimBuiltinMethod(recv, name, labels, argc, argv);
 }
 
 SwimValue SwimInvokeGlobal(const char* name, const char* labels, int argc,
@@ -758,8 +762,8 @@ SwimValue SwimGetMember(SwimValue obj, const char* name) {
         proxy->h.type = (SwimType*)&SwimType_Optional;
         /* Mark via a dedicated descriptor to keep kind checks simple. */
         {
-            static SwimType proxy_type = { "Proxy", SWIM_KIND_PROXY, 0, 0, 0, 0,
-                                           0, 0, 0, 0, 0 };
+            static SwimType proxy_type =
+                SWIM_TYPEDESC_INIT("Proxy", SWIM_KIND_PROXY);
             proxy->h.type = &proxy_type;
         }
         return (SwimValue)proxy;
@@ -946,6 +950,12 @@ SwimValue SwimEnumCaseAny(const char* case_name, int argc, SwimValue* argv) {
     if (!found) SwimFatalFmt("no enum case named '%s'", case_name);
     (void)idx;
     return SwimEnumCase(found, case_name, argc, argv);
+}
+/* Construct an enum value from a case name (the array-based entry point that
+ * generated code reaches through SwimEnumFromVN). */
+SwimValue SwimEnumFrom(SwimType* t, const char* case_name, int argc,
+                       SwimValue* argv) {
+    return SwimEnumCase(t, case_name, argc, argv);
 }
 SwimValue SwimEnumFromRaw(SwimType* t, const char* labels, int argc,
                           SwimValue* argv) {
@@ -1221,3 +1231,289 @@ void SwimProgramStart(int argc, char** argv) {
 void SwimProgramFinish(void) {}
 int SwimProgramArgc(void) { return swim_argc; }
 char** SwimProgramArgv(void) { return swim_argv; }
+
+/* ================================================================== */
+/* Variadic call wrappers                                              */
+/* ================================================================== */
+/* Generated C cannot use compound literals on MSVC, so call sites pass the
+ * arguments as varargs.  Every wrapper materialises a fixed stack array and
+ * forwards to the existing array-based entry point, which keeps dispatch and
+ * ARC ownership exactly as before. */
+#define SWIM_VN_COLLECT(ap, argc, args)                                       \
+    do {                                                                      \
+        if ((argc) < 0 || (argc) > SWIM_MAX_CALL_ARGS)                        \
+            SwimFatalFmt("invalid call argument count %d", (argc));           \
+        for (int swim_vn_i = 0; swim_vn_i < (argc); swim_vn_i++)              \
+            (args)[swim_vn_i] = va_arg((ap), SwimValue);                      \
+    } while (0)
+
+#define SWIM_VN_ARGV(args, argc) ((argc) > 0 ? (args) : (SwimValue*)NULL)
+
+SwimValue SwimCallGlobalVN(const char* name, const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimCallGlobal(name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimCallMethodVN(SwimValue obj, const char* name, const char* labels,
+                           int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimCallMethod(obj, name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimCallMethodFromVN(SwimValue obj, SwimType* start,
+                               const char* name, const char* labels, int argc,
+                               ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimCallMethodFrom(obj, start, name, labels, argc,
+                              SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimCallStaticVN(SwimType* t, const char* name, const char* labels,
+                           int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimCallStatic(t, name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimCallValueVN(SwimValue fn, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimCallValue(fn, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimCallJobVN(SwimFn fn, SwimFrame* up, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    if (fn == NULL) SwimFatalFmt("cannot call a null job function");
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return fn(up, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimConstructVN(SwimType* t, const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimConstruct(t, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimConstructOptVN(SwimType* t, const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimConstructOpt(t, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimBuiltinCallVN(const char* name, const char* labels, int argc,
+                            ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimBuiltinCall(name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimBuiltinMethodVN(SwimValue recv, const char* name,
+                              const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimBuiltinMethod(recv, name, labels, argc,
+                             SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimBuiltinStaticVN(SwimType* t, const char* name, const char* labels,
+                              int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimBuiltinStatic(t, name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimConvertVN(SwimType* t, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimConvert(t, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimEnumCaseVN(SwimType* t, const char* case_name, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimEnumCase(t, case_name, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimEnumCaseAnyVN(const char* case_name, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimEnumCaseAny(case_name, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimEnumRawVN(SwimType* t, const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimEnumRaw(t, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimEnumFromVN(SwimType* t, const char* case_name, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimEnumFrom(t, case_name, argc, SWIM_VN_ARGV(args, argc));
+}
+
+/* Literal constructors can be arbitrarily long (the compiler itself contains
+ * an array literal with >100 elements), so their variadic wrappers fall back to
+ * heap storage instead of the fixed call-argument buffer. */
+static SwimValue* swim_vn_storage(int n, SwimValue* small) {
+    SwimValue* p;
+    if (n <= SWIM_MAX_CALL_ARGS) return small;
+    p = (SwimValue*)malloc(sizeof(SwimValue) * (size_t)n);
+    if (p == NULL) SwimFatalFmt("out of memory in call arguments");
+    return p;
+}
+
+SwimValue SwimArrayInitVN(SwimType* elem, int argc, ...) {
+    SwimValue small[SWIM_MAX_CALL_ARGS];
+    SwimValue* args = small;
+    SwimValue out;
+    va_list ap;
+    if (argc < 0) SwimFatalFmt("invalid array literal length %d", argc);
+    args = swim_vn_storage(argc, small);
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    out = SwimArrayInit(elem, argc, SWIM_VN_ARGV(args, argc));
+    if (args != small) free(args);
+    return out;
+}
+
+SwimValue SwimArrayFromVN(int n, const SwimType* elem, ...) {
+    SwimValue small[SWIM_MAX_CALL_ARGS];
+    SwimValue* args = small;
+    SwimValue out;
+    va_list ap;
+    if (n < 0) SwimFatalFmt("invalid array literal length %d", n);
+    args = swim_vn_storage(n, small);
+    va_start(ap, elem);
+    for (int i = 0; i < n; i++) args[i] = va_arg(ap, SwimValue);
+    va_end(ap);
+    out = SwimArrayFrom(n, SWIM_VN_ARGV(args, n), elem);
+    if (args != small) free(args);
+    return out;
+}
+
+SwimValue SwimDictFromVN(int n, const SwimType* key, const SwimType* value,
+                         ...) {
+    SwimValue small_keys[SWIM_MAX_CALL_ARGS];
+    SwimValue small_values[SWIM_MAX_CALL_ARGS];
+    SwimValue* keys = small_keys;
+    SwimValue* values = small_values;
+    SwimValue out;
+    va_list ap;
+    if (n < 0) SwimFatalFmt("invalid dictionary literal length %d", n);
+    keys = swim_vn_storage(n, small_keys);
+    values = swim_vn_storage(n, small_values);
+    va_start(ap, value);
+    for (int i = 0; i < n; i++) keys[i] = va_arg(ap, SwimValue);
+    for (int i = 0; i < n; i++) values[i] = va_arg(ap, SwimValue);
+    va_end(ap);
+    out = SwimDictFrom(n, SWIM_VN_ARGV(keys, n), SWIM_VN_ARGV(values, n), key,
+                       value);
+    if (keys != small_keys) free(keys);
+    if (values != small_values) free(values);
+    return out;
+}
+
+SwimValue SwimTupleFromVN(int n, ...) {
+    SwimValue small[SWIM_MAX_CALL_ARGS];
+    SwimValue* args = small;
+    SwimValue out;
+    va_list ap;
+    if (n < 0) SwimFatalFmt("invalid tuple literal length %d", n);
+    args = swim_vn_storage(n, small);
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) args[i] = va_arg(ap, SwimValue);
+    va_end(ap);
+    out = SwimTupleFrom(n, SWIM_VN_ARGV(args, n));
+    if (args != small) free(args);
+    return out;
+}
+
+SwimValue SwimSubscriptGetVN(SwimValue obj, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimSubscriptGet(obj, argc, SWIM_VN_ARGV(args, argc));
+}
+
+void SwimSubscriptSetVN(SwimValue obj, int argc, SwimValue value, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, value);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    SwimSubscriptSet(obj, argc, SWIM_VN_ARGV(args, argc), value);
+}
+
+SwimValue SwimOptionalCallVN(SwimValue opt, const char* name,
+                             const char* labels, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimOptionalCall(opt, name, labels, argc, SWIM_VN_ARGV(args, argc));
+}
+
+SwimValue SwimOptionalSubscriptVN(SwimValue opt, int argc, ...) {
+    SwimValue args[SWIM_MAX_CALL_ARGS];
+    va_list ap;
+    va_start(ap, argc);
+    SWIM_VN_COLLECT(ap, argc, args);
+    va_end(ap);
+    return SwimOptionalSubscript(opt, argc, SWIM_VN_ARGV(args, argc));
+}

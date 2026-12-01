@@ -10,9 +10,84 @@
 #ifndef SWIMRT_H
 #define SWIMRT_H
 
+/* MSVC: keep the C runtime quiet and enable M_PI in <math.h>.  These must be
+ * defined before the first system header is included; generated C includes
+ * swimrt.h first, so defining them here is sufficient. */
+#if defined(_MSC_VER)
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
+#endif
+#endif
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <math.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Compiler portability layer                                          */
+/* ------------------------------------------------------------------ */
+#if defined(_MSC_VER)
+#define SWIM_NORETURN __declspec(noreturn)
+#define SWIM_PRINTF(fmt_idx, arg_idx)
+#define SWIM_CLEANUP(fn)
+#else
+#define SWIM_NORETURN __attribute__((noreturn))
+#define SWIM_PRINTF(fmt_idx, arg_idx) \
+    __attribute__((format(printf, fmt_idx, arg_idx)))
+#define SWIM_CLEANUP(fn) __attribute__((cleanup(fn)))
+#endif
+
+/* Maximum number of arguments a variadic *VN wrapper accepts.  The wrapper
+ * builds a fixed-size array on the stack; generated code never gets close. */
+#define SWIM_MAX_CALL_ARGS 64
+
+/* Atomic reference count.  GCC/Clang use C11 <stdatomic.h>; MSVC uses the
+ * <intrin.h> interlocked intrinsics.  SWIM_ATOMIC_DEC returns the value
+ * *after* the decrement (0 means the last reference was released). */
+#if defined(_MSC_VER)
+#include <intrin.h>
+typedef volatile __int64 SwimAtomicInt64;
+#define SWIM_ATOMIC_INIT(p, v) \
+    ((void)_InterlockedExchange64((volatile __int64*)(p), (__int64)(v)))
+#define SWIM_ATOMIC_INC(p) \
+    ((void)_InterlockedIncrement64((volatile __int64*)(p)))
+#define SWIM_ATOMIC_DEC(p) \
+    ((int64_t)_InterlockedDecrement64((volatile __int64*)(p)))
+#define SWIM_ATOMIC_LOAD(p) \
+    ((int64_t)_InterlockedCompareExchange64((volatile __int64*)(p), 0, 0))
+#define SWIM_ATOMIC_STORE(p, v) \
+    ((void)_InterlockedExchange64((volatile __int64*)(p), (__int64)(v)))
+#elif defined(__cplusplus)
+/* C++ clients only see the runtime through these declarations; the reference
+ * count itself is only manipulated by the C implementation. */
+typedef int64_t SwimAtomicInt64;
+#define SWIM_ATOMIC_INIT(p, v) ((void)(*(p) = (v)))
+#define SWIM_ATOMIC_INC(p) ((void)(++*(p)))
+#define SWIM_ATOMIC_DEC(p) ((int64_t)(--*(p)))
+#define SWIM_ATOMIC_LOAD(p) ((int64_t)*(p))
+#define SWIM_ATOMIC_STORE(p, v) ((void)(*(p) = (v)))
+#else
+#include <stdatomic.h>
+typedef _Atomic int64_t SwimAtomicInt64;
+#define SWIM_ATOMIC_INIT(p, v) \
+    atomic_store_explicit((p), (v), memory_order_relaxed)
+#define SWIM_ATOMIC_INC(p) \
+    ((void)atomic_fetch_add_explicit((p), 1, memory_order_relaxed))
+#define SWIM_ATOMIC_DEC(p) \
+    ((int64_t)(atomic_fetch_sub_explicit((p), 1, memory_order_acq_rel) - 1))
+#define SWIM_ATOMIC_LOAD(p) \
+    atomic_load_explicit((p), memory_order_acquire)
+#define SWIM_ATOMIC_STORE(p, v) \
+    atomic_store_explicit((p), (v), memory_order_relaxed)
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,7 +198,7 @@ typedef struct SwimWeakRef {
 } SwimWeakRef;
 
 struct SwimObj {
-    _Atomic int64_t rc;
+    SwimAtomicInt64 rc;
     SwimType* type;
     SwimWeakRef* weak_head;
     int destroying;
@@ -229,10 +304,12 @@ extern SwimType SwimType_Meta;
 extern SwimType SwimType_Weak;
 extern SwimType SwimType_KeyValue;
 
-#define SWIM_TEMP(v) SwimValue v __attribute__((cleanup(SwimReleasePtr))) = NULL
-#define SWIM_FRAME_TEMP(v) SwimFrame* v __attribute__((cleanup(SwimFrameReleasePtr))) = NULL
-#define SWIM_DEFFERRUN(s) SwimDeferScope s __attribute__((cleanup(SwimDeferScopeCleanup)))
-#define SWIM_ITER_TEMP(v) SwimIterator* v __attribute__((cleanup(SwimIterFreePtr))) = NULL
+#define SWIM_TEMP(v) SwimValue v SWIM_CLEANUP(SwimReleasePtr) = NULL
+#define SWIM_FRAME_TEMP(v) \
+    SwimFrame* v SWIM_CLEANUP(SwimFrameReleasePtr) = NULL
+#define SWIM_DEFFERRUN(s) SwimDeferScope s SWIM_CLEANUP(SwimDeferScopeCleanup)
+#define SWIM_ITER_TEMP(v) \
+    SwimIterator* v SWIM_CLEANUP(SwimIterFreePtr) = NULL
 
 SwimValue SwimVoid(void);
 SwimValue SwimRetainResult(SwimValue v);
@@ -263,6 +340,20 @@ int64_t SwimStringLen(SwimValue v);
 void SwimRetain(SwimValue v);
 void SwimRelease(SwimValue v);
 void SwimReleasePtr(SwimValue* slot);
+
+/* Explicit cleanup for compilers without scope-cleanup attributes (MSVC).
+ * GCC/Clang already run the SWIM_*_TEMP cleanup attributes, so these are
+ * no-ops there; the MSVC path lets the code generator release temporaries,
+ * frames and iterators before early `return`s and at function/loop end. */
+#if defined(_MSC_VER)
+#define SWIM_TEMP_CLEANUP(v) SwimReleasePtr(&(v))
+#define SWIM_FRAME_CLEANUP(f) SwimFrameReleasePtr(&(f))
+#define SWIM_ITER_CLEANUP(it) SwimIterFreePtr(&(it))
+#else
+#define SWIM_TEMP_CLEANUP(v) ((void)0)
+#define SWIM_FRAME_CLEANUP(f) ((void)0)
+#define SWIM_ITER_CLEANUP(it) ((void)0)
+#endif
 /* Deep copy for value semantics (classes/closures are retained instead). */
 SwimValue SwimCopy(SwimValue v);
 /* Store into a slot: releases the old value and applies value semantics. */
@@ -307,7 +398,7 @@ void SwimPrintValues(int argc, SwimValue* argv, const char* sep,
                      const char* term);
 SwimValue SwimConcat(int count, ...);
 SwimValue SwimFatal(const char* msg);            /* does not return */
-void SwimFatalV(SwimValue msg) __attribute__((noreturn));
+SWIM_NORETURN void SwimFatalV(SwimValue msg);
 SwimValue SwimExit(int64_t code);
 
 /* ------------------------------------------------------------------ */
@@ -385,6 +476,10 @@ SwimValue SwimBindMethod(SwimValue obj, const char* name, const char* labels);
 SwimValue SwimMakeClosure(SwimFn fn, SwimFrame* env);
 SwimValue SwimBuiltinCall(const char* name, const char* labels, int argc,
                           SwimValue* argv);
+/* OS integration builtins (swimrt_system.c): files, environment, processes
+ * and the command line.  Sets *handled when it owns the name. */
+SwimValue SwimSystemBuiltinCall(const char* name, const char* labels, int argc,
+                                SwimValue* argv, int* handled);
 SwimValue SwimBuiltinStatic(SwimType* t, const char* name, const char* labels,
                             int argc, SwimValue* argv);
 SwimValue SwimBuiltinMethod(SwimValue recv, const char* name,
@@ -393,6 +488,52 @@ SwimValue SwimOptionalMember(SwimValue opt, const char* name);
 SwimValue SwimOptionalCall(SwimValue opt, const char* name, const char* labels,
                            int argc, SwimValue* argv);
 SwimValue SwimOptionalSubscript(SwimValue opt, int argc, SwimValue* argv);
+
+/* ------------------------------------------------------------------ */
+/* Variadic call wrappers                                              */
+/* ------------------------------------------------------------------ */
+/* MSVC has no compound literals, so generated code passes call arguments as
+ * varargs.  Each wrapper collects them into a fixed SwimValue array and
+ * forwards to the array-based entry point, preserving the exact ARC and
+ * dispatch semantics. */
+SwimValue SwimCallGlobalVN(const char* name, const char* labels, int argc,
+                           ...);
+SwimValue SwimCallMethodVN(SwimValue obj, const char* name, const char* labels,
+                           int argc, ...);
+SwimValue SwimCallMethodFromVN(SwimValue obj, SwimType* start,
+                               const char* name, const char* labels, int argc,
+                               ...);
+SwimValue SwimCallStaticVN(SwimType* t, const char* name, const char* labels,
+                           int argc, ...);
+SwimValue SwimCallValueVN(SwimValue fn, int argc, ...);
+/* Variadic form of the generated `swf_*` job calls (function pointer + frame). */
+SwimValue SwimCallJobVN(SwimFn fn, SwimFrame* up, int argc, ...);
+SwimValue SwimConstructVN(SwimType* t, const char* labels, int argc, ...);
+SwimValue SwimConstructOptVN(SwimType* t, const char* labels, int argc, ...);
+SwimValue SwimBuiltinCallVN(const char* name, const char* labels, int argc,
+                            ...);
+SwimValue SwimBuiltinMethodVN(SwimValue recv, const char* name,
+                              const char* labels, int argc, ...);
+SwimValue SwimBuiltinStaticVN(SwimType* t, const char* name, const char* labels,
+                              int argc, ...);
+SwimValue SwimConvertVN(SwimType* t, int argc, ...);
+SwimValue SwimEnumCaseVN(SwimType* t, const char* case_name, int argc, ...);
+SwimValue SwimEnumCaseAnyVN(const char* case_name, int argc, ...);
+SwimValue SwimEnumRawVN(SwimType* t, const char* labels, int argc, ...);
+SwimValue SwimEnumFromVN(SwimType* t, const char* case_name, int argc, ...);
+SwimValue SwimArrayInitVN(SwimType* elem, int argc, ...);
+/* n values; element type descriptor (the array-based order is items, elem). */
+SwimValue SwimArrayFromVN(int n, const SwimType* elem, ...);
+/* 2n values: n keys followed by n values. */
+SwimValue SwimDictFromVN(int n, const SwimType* key, const SwimType* value,
+                         ...);
+SwimValue SwimTupleFromVN(int n, ...);
+SwimValue SwimSubscriptGetVN(SwimValue obj, int argc, ...);
+/* argc index arguments, then the assigned value. */
+void SwimSubscriptSetVN(SwimValue obj, int argc, SwimValue value, ...);
+SwimValue SwimOptionalCallVN(SwimValue opt, const char* name,
+                             const char* labels, int argc, ...);
+SwimValue SwimOptionalSubscriptVN(SwimValue opt, int argc, ...);
 
 /* Program registration. */
 void SwimRegisterMethod(SwimType* t, const char* name, const char* labels,
@@ -442,8 +583,21 @@ typedef struct SwimTryFrame {
 
 void SwimTryBegin(SwimTryFrame* f);
 void SwimTryEnd(SwimTryFrame* f);
-void SwimThrow(SwimValue err) __attribute__((noreturn));
-void SwimRethrow(void) __attribute__((noreturn));
+/* Scope cleanup for try frames: a `return`/`goto` that leaves the try block
+ * must deregister the frame too, otherwise a later `throw` longjmps into a
+ * dead stack frame.  Declare frames with SWIM_TRYFRAME(name). */
+void SwimTryFrameCleanup(SwimTryFrame* f);
+#define SWIM_TRYFRAME(name) SwimTryFrame name SWIM_CLEANUP(SwimTryFrameCleanup)
+#if defined(_MSC_VER)
+/* No cleanup attribute on MSVC: the codegen emits explicit cleanup calls. */
+#define SWIM_SCOPE_CLEANUP(scope) SwimDeferScopeCleanup(&(scope))
+#define SWIM_TRY_CLEANUP(frame) SwimTryEnd(&(frame))
+#else
+#define SWIM_SCOPE_CLEANUP(scope) ((void)0)
+#define SWIM_TRY_CLEANUP(frame) ((void)0)
+#endif
+SWIM_NORETURN void SwimThrow(SwimValue err);
+SWIM_NORETURN void SwimRethrow(void);
 
 struct SwimDeferScope {
     SwimDeferScope* prev;

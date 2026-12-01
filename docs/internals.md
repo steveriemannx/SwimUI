@@ -3,11 +3,19 @@
 This document is for developers who want to modify the Swim compiler, the
 native `Dui` binding, or the SwiftUI-shaped view layer.
 
-SwimUI has three parts:
+SwimUI has three parts, and the language part is a **single self-hosted
+compiler**: the toolchain is [`src/swim/`](../src/swim), written in Swim, and
+it implements the whole language, the `@extern`/`.link` foreign-function support
+and the toolchain commands.  It is built from source by the hand-written C seed
+compiler in [`cseed/`](../cseed), which compiles `src/swim/main.sw` into stage 1
+and nothing else; stage 1 then compiles itself into stage 2, and the two stages
+emit byte-identical C.  There is no second compiler and no scripting runtime in
+the chain.  See [bootstrap.md](bootstrap.md) for the chain and the fixed point,
+and [cseed.md](cseed.md) for the seed and its limits.
 
 | Part | Where | What it is |
 | --- | --- | --- |
-| The language | `src/swimc/`, `runtime/`, `bin/Swim` | **Swim**: Swift syntax compiled directly to C (atomic ARC; no GC, no intermediate language). |
+| The language | `src/swim/`, `cseed/`, `runtime/`, `bin/Swim`, `bin\Swim.cmd` | **Swim**: Swift syntax compiled directly to C (atomic ARC; no GC, no intermediate language). |
 | The native binding | `native/`, `runtime/swimdui.c` | `libswimdui`, a flat C ABI (`native/include/swimdui.h`) over [dui](https://github.com/rhett-lee/dui)/Skia, exposed to Swim as the `Dui` module. |
 | The view layer | `examples/ui/SwimUI.sw` | A regular Swim module that wraps `Dui` in SwiftUI-shaped views (`Text`, `Button`, `VStack`, `State`, …).  It is documented in [swiftui.md](swiftui.md). |
 
@@ -18,23 +26,90 @@ raw binding reference is [dui.md](dui.md), and the platform matrix is
 ## Compilation pipeline
 
 ```
-swimc/cli.py
-  ├─ modules.py   : import resolution → multi-file project (dependency order,
-  │                 merged AST, line offsets), native modules recorded
-  ├─ lexer.py     : source → token stream (with string interpolation parts)
-  ├─ parser.py    : token stream → AST (ast_nodes.py)
-  ├─ types.py     : AST → Registry (types/members/functions/aliases/extensions)
-  ├─ checker.py   : pure-Python static semantic checks / diagnostics
-  ├─ codegen_c.py : Registry + AST → C source + type metadata + line mapping
-  └─ cc           : C source + runtime/swimrt*.c (+ runtime/swimdui.c for a
-                    native-module program) → native executable, linked with
-                    -lswimdui
+bin/Swim, bin\Swim.cmd           the launchers: exec build/cseed-stage1/swim[.exe]
+  │
+src/swim/cli.sw                  : run / build / check / emit / deps / version
+  ├─ modules.sw   : import resolution → multi-file project (dependency order,
+  │                 merged AST, line offsets), .link sidecars recorded
+  ├─ lexer.sw     : source → token stream (with string interpolation parts)
+  ├─ parser.sw    : token stream → AST (ast.sw)
+  ├─ types.sw     : AST → Registry (types/members/functions/aliases/extensions)
+  ├─ checker.sw   : static semantic checks / diagnostics
+  ├─ codegen.sw   : Registry + AST → C source + type metadata + line mapping
+  └─ C compiler   : C source + runtime/swimrt*.c (+ the C sources a module's
+                    .link names, e.g. runtime/swimdui.c) → native executable,
+                    linked with the libraries its .link names (-lswimdui);
+                    cc/clang/gcc on POSIX, cl.exe (MSVC) on Windows
 ```
 
-Entry point: `bin/Swim` (a shell launcher) → `src/swimc/main.py` →
-`swimc.cli:main`.
+Entry point: `bin/Swim` (POSIX `sh`) or `bin\Swim.cmd` (Windows CMD) →
+`build/cseed-stage1/swim[.exe]` (bootstrapped by `scripts/bootstrap-from-c.sh`
+or `scripts\bootstrap-from-c.ps1` when missing) → `src/swim/main.sw`.
 
-### 1. Lexer (`src/swimc/lexer.py`)
+The compiler is written in Swim and bootstrapped by the C seed in `cseed/`
+(POSIX `make bootstrap`, Windows `scripts\bootstrap-from-c.ps1`: the platform C
+compiler → `cseed` → stage 1 → stage 2, fixed point).  The seed mirrors the
+same pipeline in C (`cseed/src/*.c`) but only has to compile
+`src/swim/*.sw`: it has no static checker, no `@extern`/`.link` support and no
+product CLI.  When you change the language, change `src/swim/` and mirror it in
+`cseed/src/`; `make cseed-diff` / `tests\bootstrap\cseed_diff.ps1` keeps the
+front ends equal and `make bootstrap` / `scripts\bootstrap-from-c.ps1` keeps
+the emitted-C fixed point sound
+(see [bootstrap.md](bootstrap.md#5-what-to-do-when-changing-the-language)).
+
+### The host platform layer and MSVC-compatible C
+
+The compiler, the runtime and the generated C are portable C11, but they are
+not POSIX-only: a small platform layer and a set of MSVC compatibility macros
+are what make the same pipeline build with `cc`, `clang`, `gcc` and `cl.exe`.
+
+- **Host layer** — `cseed/src/proc.c` (and the seed's `main.c`/`modules.c`) and
+  `runtime/swimrt_system.c` hold the only host-specific code: files,
+  directories, environment, cwd, temp paths and subprocesses.  POSIX uses
+  `fork`/`exec`, `realpath`, `mkstemp`; Win32 uses `CreateProcessA` (CRT-
+  compatible argument quoting, inherited or redirected stdio),
+  `GetFullPathNameA` and temp files.  Path separators, drive letters and the
+  Windows `SWIM_PATH` separator (`;`) are handled there, not in the compiler
+  proper.  Host OS/arch detection is compile-time (`_WIN32`, `_MSC_VER`,
+  `__APPLE__`, …), never `uname(2)`.
+- **Environment** — `SWIM_CC` selects the C compiler on every platform
+  (`cc` by default, `cl` in `bin\Swim.cmd`); `SWIM_RUNTIME` points at
+  `runtime/` (`bin/Swim`/`bin\Swim.cmd` pin it); `SWIM_PATH` is `:`-separated
+  on POSIX and `;`-separated on Windows.
+- **No MSVC-incompatible constructs in emitted C** — no compound literals
+  `(T[]){…}`, no designated initializers `.field = …`, no
+  `__attribute__((cleanup))` and no `<stdatomic.h>`:
+  - call sites use the variadic wrappers from `runtime/swimrt.h` — for example
+    `SwimCallGlobalVN`, `SwimCallMethodVN`, `SwimConstructVN`,
+    `SwimSubscriptGetVN`, `SwimArrayFromVN` — which build the fixed
+    `SwimValue args[]` internally from a `va_list` (the old emitted
+    `(SwimValue[]){…}` arrays are gone);
+  - struct/type descriptors use positional initializers in declaration order
+    (the registry's insertion order is what makes the output deterministic);
+  - cleanup is attribute-based on GCC/Clang and explicit on MSVC:
+    `SWIM_TEMP(v)`/`SWIM_FRAME_TEMP(v)`/`SWIM_ITER_TEMP(v)`/`SWIM_TRYFRAME(v)`
+    expand their `SWIM_CLEANUP(...)` attribute only where the compiler supports
+    it, and the codegen emits `SWIM_TEMP_CLEANUP`/`SWIM_FRAME_CLEANUP`/
+    `SWIM_ITER_CLEANUP` before early returns and loop exits plus
+    `SWIM_SCOPE_CLEANUP`/`SWIM_TRY_CLEANUP` at scope exits (all of these are
+    no-ops on GCC/Clang, where the attributes do the work);
+  - ARC atomics go through `SWIM_ATOMIC_*`: `_Atomic`/C11 atomics on POSIX,
+    `_Interlocked*64` (`<intrin.h>`) on `_MSC_VER`.
+- **Fixed point, per platform** — stage 1 and stage 2 on the same platform must
+  emit identical C.  The POSIX scripts `cmp` the text; the PowerShell scripts
+  compare SHA256 hashes.  Windows `emit` writes CRLF line endings, so
+  cross-platform comparisons normalise line endings rather than comparing raw
+  bytes.
+- **Drivers** — POSIX: `bin/Swim`, `scripts/bootstrap-from-c.sh`,
+  `scripts/build-native.sh`, `scripts/run-demo.sh`, `install.sh`,
+  `tests/run_tests.sh`, `tests/binding_test.sh`,
+  `tests/bootstrap/cseed_*_diff.sh`, the `Makefile`.  Windows:
+  `bin\Swim.cmd`, `scripts\bootstrap-from-c.ps1`, `scripts\build-native.ps1`,
+  `scripts\run-demo.ps1`, `install.ps1`, `tests\run_tests.ps1`,
+  `tests\binding_test.ps1`, `tests\bootstrap\cseed_diff.ps1` (PowerShell 5.1 +
+  CMD; no MinGW/LLVM requirement).
+
+### 1. Lexer (`src/swim/lexer.sw`, `src/swim/token.sw`)
 
 - Emits `Token(kind, value, line, col)` with kinds
   `ident/keyword/number/string/op/punct/eof`.
@@ -48,28 +123,30 @@ Entry point: `bin/Swim` (a shell launcher) → `src/swimc/main.py` →
 - Operator tokens use Swift's ASCII operator characters plus Unicode characters
   in the math/symbol categories (`Sm`, `So`, `Sk`), so operators such as `≤`
   or `√` tokenize naturally.
-- `lexer.preprocess` evaluates `#if`/`#elseif`/`#else`/`#endif` before
+- `preprocess` (in `lexer.sw`) evaluates `#if`/`#elseif`/`#else`/`#endif` before
   tokenizing and replaces `#available(...)`/`#unavailable(...)` with a boolean.
   Inactive lines are replaced with empty lines so line numbers (and error
   mapping) are unchanged.  Compile-time flags are set with
-  `lexer.set_defines([...])` from the CLI `-D` options; built-in conditions are
+  `set_defines([...])` from the CLI `-D` options; built-in conditions are
   `SWIM`, `swift(...)`, `compiler(...)`, `os(...)`, `arch(...)` and
   `canImport(...)`.
 
-### 1.5 Module loading (`src/swimc/modules.py`)
+### 1.5 Module loading (`src/swim/modules.sw`)
 
 - `load_project(entry)` starts at the entry file and resolves every `import`:
   - built-in module names (`Foundation`, `Swift`, `Math`, ...) → no-op;
-  - native module names (`NATIVE_MODULES`: `Dui`) → recorded on the project,
-    no file is loaded (see [Native modules](#native-modules));
   - retired GUI-module names (`RETIRED_NATIVE_MODULES`) → a compile error that
     points at `import Dui`;
   - otherwise search for `<Name>.sw` or `<Name>/main.sw` in "importing file
     directory → entry file directory → cwd → `SWIM_PATH`";
   - report an error listing the search locations when not found.  The view
-    layer is a Swim module like any other: `examples/ui/SwimUI.sw` is found
-    through `SWIM_PATH=$PWD/examples/ui`, which the `Makefile`, the test
-    runner and `scripts/run-demo.sh` set.
+    layer and the raw module are Swim modules like any other:
+    `examples/ui/Dui.sw` and `examples/ui/SwimUI.sw` are found through
+    `SWIM_PATH=$PWD/examples/ui`, which the `Makefile`, the test runner and
+    `scripts/run-demo.sh` / `scripts\run-demo.ps1` set.
+  - a module that declares `@extern` functions must have a `<Module>.link`
+    sidecar; `collect_link` requires it and records the parsed
+    [`LinkSpec`](#extern-declarations-and-link-specifications).
 - Dependencies are collected in post-order (dependencies before dependents);
   each file is loaded once.  Import cycles are cut by first-visit order.
 - Merging concatenates each file's `top_items` and rewrites every AST node's
@@ -78,10 +155,10 @@ Entry point: `bin/Swim` (a shell launcher) → `src/swimc/main.py` →
 - Validation: duplicate types/global variables/same-signature functions across
   files are errors; only the entry file may declare `@main`.
 - `Project` stores file order, the merged AST, `line_owner`, per-file source
-  text, the import graph and `native_modules`.  `Swim deps` uses this
-  information directly.
+  text, the import graph and `links` (the link specs of every imported module,
+  deduplicated, in import order).  `Swim deps` uses this information directly.
 
-### 2. Parser (`src/swimc/parser.py`)
+### 2. Parser (`src/swim/parser.sw`)
 
 - Recursive descent plus Pratt expression parsing (Swift precedence table in
   `PREC`).
@@ -101,7 +178,7 @@ Entry point: `bin/Swim` (a shell launcher) → `src/swimc/main.py` →
 - Top-level declarations/statements are kept in source order in
   `Module.top_items` (execution order depends on it).
 
-### 3. Type system and symbol tables (`src/swimc/types.py`)
+### 3. Type system and symbol tables (`src/swim/types.sw`)
 
 - `Ty`: an immutable type representation (`kind` + `name` + `args` + `labels`)
   covering integers/floats/strings/arrays/dictionaries/optionals/tuples/
@@ -121,20 +198,21 @@ Entry point: `bin/Swim` (a shell launcher) → `src/swimc/main.py` →
   `(fixity, symbol)`; static operators declared in types/extensions are
   registered the same way.
 
-### 4. Static checking (`src/swimc/checker.py`) and the C backend (`src/swimc/codegen_c.py`)
+### 4. Static checking (`src/swim/checker.sw`) and the C backend (`src/swim/codegen.sw`)
 
-- `checker.py` performs the front-end's static semantics on the AST built by
-  the parser and the symbol tables from `types.py`.  It is pure Python and
-  emits nothing.  It reports mutability errors (assignment to `let` constants,
+- `checker.sw` performs the front-end's static semantics on the AST built by
+  the parser and the symbol tables from `types.sw`.  It emits nothing.  It
+  reports mutability errors (assignment to `let` constants,
   `let` properties, static `let`s and read-only subscripts), unknown members on
   user types and built-in values, implicit conversion failures, missing
   arguments, invalid enum cases, misplaced `fallthrough`, `guard` blocks that
   do not exit, non-`nil` returns from failable initializers, user-defined
   assignment operators, retired native-module references and similar errors.
-  It also type-checks native-module calls (see below).  Diagnostics carry
+  `@extern` calls are checked like any other free function, from the
+  declaration (see below).  Diagnostics carry
   composed line numbers so the CLI maps them back to the originating module
   file.
-- `codegen_c.py` is the **direct C backend** and the only code generator.  It
+- `codegen.sw` is the **direct C backend** and the only code generator.  It
   lowers the checked AST to C targeting `runtime/swimrt.h`.
 
 The C backend is deliberately *dynamic* at run time so that it can support the
@@ -149,39 +227,53 @@ full language on top of a small static checker:
   are retained.
 - **Assignment/coercion**: stores are wrapped in `SwimCoerce`, and expression
   results are materialised into cleanup-managed temporaries.
-- **Dispatch**: method calls become `SwimCallMethod(recv, "name", "labels",
-  argc, argv)`; the runtime matches signature by name/labels/arity/argument
-  types, fills defaults, binds inout cells and invokes a uniform
-  `SwimValue (*)(SwimFrame*, int, SwimValue*)` function.
+- **Dispatch**: method calls become `SwimCallMethodVN(recv, "name", "labels",
+  argc, …)` (and globals `SwimCallGlobalVN`, constructors `SwimConstructVN`,
+  and so on); the `*VN` wrappers build the `SwimValue[]` argument array
+  internally, because MSVC has no compound literals.  The runtime matches
+  signature by name/labels/arity/argument types, fills defaults, binds inout
+  cells and invokes a uniform `SwimValue (*)(SwimFrame*, int, SwimValue*)`
+  function.
 - **Type descriptors** are emitted with forward declarations, then one
   `__swim_register()` registers every method, initializer, property,
   subscript, operator, enum case and `deinit`.
 - **Statements** lower to runtime iteration, pattern predicates, `setjmp`
   exception frames, `defer` scopes and `goto`-based break/continue.
 - **ARC**: temporaries are released at statement boundaries; frames and
-  closures own their references.  Weak/unowned holders register with their
+  closures own their references.  On GCC/Clang the `SWIM_TEMP`/`SWIM_FRAME_TEMP`/
+  `SWIM_ITER_TEMP`/`SWIM_TRYFRAME` declarations carry the `cleanup` attribute;
+  on MSVC (`_MSC_VER`) the attribute is empty and the codegen emits explicit
+  `SWIM_TEMP_CLEANUP`/`SWIM_FRAME_CLEANUP`/`SWIM_ITER_CLEANUP` calls before
+  returns and loop exits plus `SWIM_SCOPE_CLEANUP`/`SWIM_TRY_CLEANUP` at scope
+  exits (all no-ops under GCC/Clang).  Weak/unowned holders register with their
   target's weak list; `deinit` runs derived-first after the refcount reaches
   zero.
 - **Errors**: C compiler diagnostics are mapped back through `line_map`.
 
-### 5. Compiler CLI (`src/swimc/cli.py`)
+### 5. Compiler CLI (`src/swim/cli.sw`)
 
 - Subcommands `run/build/check/emit/deps/new/test/version`; plain
   `Swim file.sw` is equivalent to `run`.
 - Generated files and binaries are cached in the system temp directory under
   `Swim-build-cache/src-<hash>` (override with `SWIM_CACHE` / `--cache-dir`).
   The cache key includes the paths and sources of **all** project modules, the
-  compiler version, the runtime source hash, the native shim/ABI files, C
-  compiler flags and the memory-management mode.
-- `deps` reuses `modules.Project` to print the import graph and dependency
+  compiler version, the runtime source hash, the `.link` files and their extra
+  sources plus the headers of their include directories, C compiler flags and
+  the memory-management mode.
+- `deps` reuses `modules.sw`'s `Project` to print the import graph and dependency
   execution order.
-- C compiler subprocess for a console program: `cc -std=c11 -O2 -w -I runtime
-  <generated.c> runtime/swimrt_core.c runtime/swimrt_collections.c
+- C compiler subprocess for a console program, POSIX: `cc -std=c11 -O2 -w
+  -I runtime <generated.c> runtime/swimrt_core.c runtime/swimrt_collections.c
   runtime/swimrt_call.c runtime/swimrt_builtin.c runtime/swimrt_error.c
-  -o <binary> -lm`.  For a program that imports `Dui`, `NativeLink` adds
-  `-I native/include`, `runtime/swimdui.c`, `-L <libdir> -lswimdui` and
-  `-Wl,-rpath,<libdir>`, and those native files also participate in the cache
-  key.
+  runtime/swimrt_system.c -o <binary> -lm`.  Windows uses MSVC through the
+  same code path (`SWIM_CC=cl`): `cl /nologo /std:c11 /O2
+  /D_CRT_SECURE_NO_WARNINGS /I runtime <generated.c> runtime\swimrt_*.c
+  /Fe:<binary>.exe`, without the POSIX `-std`/`-lm` flags.  For every module
+  with a `.link` sidecar (e.g. `Dui`), `LinkContext` adds its `include` dirs as
+  `-I`, its `source` files to the command, and its `library`/`library_dir` as
+  `-L <dir> -l<name>` plus `-Wl,-rpath,<dir>` on POSIX (on Windows:
+  `/LIBPATH:<dir> <name>.lib`; the DLL is a run-time concern); those files also
+  participate in the cache key.
 - `--mm` accepts only `atomicArc` (Swift-style atomically refcounted ARC); that
   is the only memory-management mode of the C backend.
 
@@ -207,124 +299,114 @@ full language on top of a small static checker:
   the stored members.
 - Each function activation allocates a `SwimFrame` (a refcounted slot array).
   Closures capture their creating frame and retain it.  Frames and temporaries
-  are released by `__attribute__((cleanup))` on normal control flow.  Exception
-  unwinding uses `setjmp`/`longjmp` (C cleanups cannot run during a longjmp);
-  the runtime runs pending `defer` blocks explicitly while unwinding, but
-  temporaries in unwound C frames are not released.
+  are released by `__attribute__((cleanup))` on normal control flow under
+  GCC/Clang; under MSVC the codegen emits the explicit
+  `SWIM_FRAME_CLEANUP`/`SWIM_TEMP_CLEANUP`/`SWIM_SCOPE_CLEANUP` calls described
+  above.  Exception unwinding uses `setjmp`/`longjmp` (C cleanups cannot run
+  during a longjmp); the runtime runs pending `defer` blocks explicitly while
+  unwinding, but temporaries in unwound C frames are not released.
 
-## Native modules
+## Extern declarations and link specifications
 
-A native module lets a `.sw` file call into a C library as if the functions
-were Swift free functions: no `extern`, no declarations, no C types in the
-source.  `Dui` is the one native module of this checkout; the mechanism is
-general and is what the view layer is built on.
+A `.sw` module binds a C library with bodyless `@extern` declarations; a
+sidecar `<Module>.link` next to it says how the C side is compiled and linked.
+There is no table of "native modules" in the compiler: `Dui` is the worked
+example, and it is ordinary Swim source.
 
 ```
- import Dui                      .sw source
+ examples/ui/Dui.sw        @extern("swimdui_sw_create") func duiCreate(...)
+ examples/ui/Dui.link      source = ../../runtime/swimdui.c
+                           include = ../../native/include
+                           library = swimdui, library_dir = ../../build/native
    │
- src/swimc/modules.py            NATIVE_MODULES: accepts the import, records it
+ src/swim/parser.sw        attribute → "extern(\"c_symbol\")" on the FuncDecl
+ src/swim/types.sw         FuncInfo.extern_symbol + the declaration rules
+ src/swim/checker.sw       the declaration is type-checked like any other
+                           function; calls resolve labels/types normally
+ src/swim/codegen.sw       emits `extern SwimValue c_symbol(SwimValue, ...);`
+                           and a direct call `c_symbol(args...)`
+ src/swim/modules.sw       requires/parses the module's .link → Project.links
+ src/swim/cli.sw           LinkContext: -I, extra C sources, -L, -l, rpath on
+                           POSIX (DLL + import library on Windows), and the
+                           link files take part in the build cache key
    │
- src/swimc/native_dui.py         DUI_FUNCS: the Swift-visible function table
-   │
- src/swimc/checker.py            infer_native_call: labels/kinds/closures
- src/swimc/codegen_c.py          native_call_code: one C call, include the shim
-   │
- src/swimc/cli.py                NativeLink: add the shim source, -I, -L -l
-   │
- runtime/swimdui.c               SwimValue <-> C values; closure trampolines
-   │
- libswimdui                      native/ — the flat C ABI over dui/Skia
+ runtime/swimdui.c        the C shim: SwimValue ↔ the typed C ABI
+ libswimdui               native/ — implemented over dui/Skia
 ```
 
-### `modules.py`: the module name
+The compiler is the only implementation of these rules.  The C seed in
+`cseed/` does not implement `@extern` or `.link`: its only job is to compile
+`src/swim/*.sw` into stage 1, and the compiler sources use no `@extern`.
+Programs that bind a C library (including the whole `Dui`/SwimUI stack) are
+therefore always built by `bin/Swim` / `bin\Swim.cmd`, i.e. by the compiler.  See
+[bootstrap.md](bootstrap.md#3-the-seeds-role-and-limitations).
 
-```python
-NATIVE_MODULES = {
-    "Dui": {"shim": "swimdui", "library": "swimdui"},
-}
+### The declaration
+
+```swift
+@extern("swimdui_sw_window")
+func duiWindow(title: String, width: Int, height: Int, background: Int,
+               decorations: Int, onClosed: () -> Void) -> Int
 ```
 
-`ProjectLoader` recognises the name before trying to resolve a file; the import
-is recorded on `Project.native_modules` (in import order, deduplicated).  The
-retired GUI-module names live in `RETIRED_NATIVE_MODULES` and produce an error
-whose hint is `import Dui`: those modules were retired with the old backend, and
-this is the only place the old names still appear in the compiler.
+- Only style-shaped checks that are expressible in a declaration are allowed:
+  it must be a top-level function, have no body, no generics, no default
+  parameter values, no variadic parameters and no `inout` parameters; extern
+  names cannot be overloaded and one C symbol cannot be bound twice.
+- The attribute is stored in the AST as `extern("<symbol>")` (`ast.sw`'s
+  `extern_symbol` reads it back); the parser writes that spelling and the
+  registry records the symbol on `FuncInfo.extern_symbol`.
+- **The ABI is the runtime value ABI.**  Every parameter and the result cross
+  the boundary as a `SwimValue`, so codegen can emit one prototype per
+  declaration (`extern SwimValue <symbol>(SwimValue, ...);`) and a direct call
+  with the argument expressions reordered by label.  Adapting those dynamic
+  values to a typed C ABI is the job of the C shim (below); a library whose ABI
+  is not already `SwimValue`-shaped needs such a shim, exactly like the other
+  dui bindings need a binding layer.
+- Being ordinary declarations, `@extern` functions take part in normal
+  checking: labels, argument types, return types and `let x = duiWindow(...)`
+  inference all come from the declaration (`duiWindow(width: 390.0)` is an
+  error).  A call without `import Dui` is a call to an unresolved free function,
+  which the language compiles as a dynamic call; it then fails at run time
+  (`unknown function 'duiLog'`) instead of at compile time.
 
-### `native_dui.py`: the function table
+### The `.link` sidecar
 
-`DUI_FUNCS` maps each Swim name to `(c_function, [(label, kind), ...],
-result_kind)`, e.g.
-
-```python
-"duiWindow": ("swimdui_sw_window",
-              [("title", "string"), ("width", "int"), ("height", "int"),
-               ("background", "int"), ("decorations", "int"),
-               ("onClosed", "closure")], "int"),
+```
+# examples/ui/Dui.link; paths are relative to this file
+source     = ../../runtime/swimdui.c     # compiled into the program
+include    = ../../native/include        # extra -I
+library    = swimdui                     # -l / swimdui.lib
+library_dir = ../../build/native         # -L; the rpath on POSIX, the DLL dir on Windows
+library_dir_env = SWIMDUI_LIB_DIR        # environment override for library_dir
+# rpath = ...                            # extra rpath (POSIX only)
 ```
 
-Kinds: `int`, `double`, `string`, `bool`, `closure`; results add `void`.  The
-same file names the shim (`SHIM_HEADER`/`SHIM_SOURCE`), the library
-(`LIBRARY_NAME`), the library-directory override variable
-(`LIBRARY_DIR_ENV = "SWIMDUI_LIB_DIR"`), the ABI include directory
-(`native/include`) and the event/shape/decoration constants.
+- Lines are `key = value`, `#` starts a comment, keys may repeat
+  (`source`/`include`/`library`/`library_dir`/`rpath`).
+- `library_dir_env` lets a checkout point the *link* at another build without
+  editing the file: `SWIMDUI_LIB_DIR` overrides the directory and the rpath
+  (the tests and `run-demo.sh` / `run-demo.ps1` use it).
+- The loader (`modules.sw`) parses a module's sidecar when that module is
+  imported and a `@extern` declaration is present; a missing sidecar is a
+  compile error pointing at the declaration.  Every spec is merged into
+  `Project.links`; the CLI turns them into flags and hashes the `.link` files,
+  the extra sources and the headers of the include directories into the build
+  cache key (changing the shim rebuilds the program).
+- Resources remain a *run-time* concern (`SWIMDUI_RESOURCE_DIR`).  On POSIX
+  the rpath means the executable finds `libswimdui.dylib`/`.so` without
+  `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH`; on Windows `swimdui.dll` must be next
+  to the executable or on `PATH` (the import library only resolves the link).
 
-Three files must agree when a function is added or changed:
-`native_dui.py`, `runtime/swimdui_module.h`, `runtime/swimdui.c`; the ABI itself
-is `native/include/swimdui.h` and the implementation `native/src/`.
+### The `Dui` module and its shim
 
-### `checker.py`: type-checking calls
+`examples/ui/Dui.sw` declares the 38 raw functions (application, window, tree,
+attributes, reads, events); `Dui.link` adds `runtime/swimdui.c` and
+`native/include` and links `libswimdui`.
 
-`infer_native_call` is the whole rule set:
-
-- the module must be imported (`add 'import Dui'` otherwise);
-- each argument goes to the parameter with its label (or by position, or into
-  the last parameter for a trailing closure); duplicate/missing/unknown labels
-  are errors;
-- a `closure` argument must be a `() -> Void` closure; `int`/`double`/`string`/
-  `bool` arguments are checked for the corresponding Swift type (`Int` must be
-  an integer type, `double` a float type — `duiWindow(width: 390.0)` is an
-  error);
-- the result type is the table's result kind, so `let w = duiWindow(...)` is an
-  `Int` and `duiGetText(...)` is a `String` without annotations.
-
-The values themselves are dynamic at run time; the checker uses the same
-conservative fallback as everywhere else (`unknown`/`never` infer to unknown
-and are accepted).
-
-### `codegen_c.py`: emission
-
-- If the project has a native module, `emit()` adds
-  `#include "swimdui_module.h"` after `swimrt.h`.
-- `call_code` sends a call of a known `Dui` name to `native_call_code`, which
-  reorders the argument expressions by label and emits one direct C call of the
-  shim, e.g. `swimdui_sw_window(...)`.
-- A `Dui` call is valid only when the module was imported; the error message is
-  the same as the checker's, so `emit` and `check` agree.
-
-### `cli.py`: `NativeLink`
-
-`NativeLink(project.native_modules)` is what turns the module into compiler and
-linker flags:
-
-| Field | For `Dui` |
-| --- | --- |
-| `sources` | `runtime/swimdui.c` (compiled into the program) |
-| `include_dirs` | `native/include` (the C ABI header) |
-| `library_dir` | `$SWIMDUI_LIB_DIR` if set, else `<repo>/build/native` |
-| `link_flags` | `-L<dir> -lswimdui`, plus `-Wl,-rpath,<dir>` on non-Windows |
-| `files` | the shim, its header and `native/include/swimdui.h` (hashed into the build cache key) |
-
-Every `.sw` program therefore compiles to a plain C program; the C++/dui side is
-never compiled per program, and the rpath means the linked executable finds the
-shared library without `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH`.  The library
-directory can be changed at build time; the *resources* are a run-time
-concern (`SWIMDUI_RESOURCE_DIR`, see [dui.md](dui.md#environment-variables)).
-
-### `runtime/swimdui.c`: the C shim
-
-The generated program is untyped (`SwimValue`), the ABI is typed.  The shim
-(`runtime/swimdui_module.h` + `runtime/swimdui.c`, compiled into every program
-that imports `Dui`) does the conversion:
+The generated program is untyped (`SwimValue`), the binding's ABI
+(`native/include/swimdui.h`) is typed, so `runtime/swimdui.c` is the adapter
+(declared in `runtime/swimdui_module.h`):
 
 - `int` ↔ `SwimUnboxInt`, `double` ↔ `SwimUnboxDouble`, `bool` ↔
   `SwimUnboxBool`, `string` ↔ `SwimStringData`/`SwimCStr`;
@@ -344,6 +426,32 @@ Closure cells are intentionally never freed: the application lives until its
 window closes, and the subscriptions registered with the binding live just as
 long (see [Event subscriptions](#event-subscriptions)).
 
+Adding a function is now two coordinated edits, one per side: a declaration in
+`Dui.sw` and its `SwimValue` implementation in `runtime/swimdui.c` (which must
+agree with the typed ABI in `native/include/swimdui.h`).  The compiler does not
+need to change.
+
+### Bind a new C library
+
+1. **The C side.**  A small C ABI over the library (`native/` is the model):
+   opaque handles or plain values only, plain function pointers for callbacks,
+   no C++ types at the boundary, plus a `last_error` function if you want
+   failures reported.
+2. **The shim.**  A `runtime/<name>_module.h`/`.c` pair with one
+   `SwimValue <name>_sw_<fn>(SwimValue ...)` per Swim function, doing the
+   conversion the shim above does.  This is compiled into the program by the
+   `.link` file.
+3. **The declarations.**  `examples/ui/<Name>.sw` (or any directory on
+   `SWIM_PATH`) with one `@extern("<c_symbol>")` declaration per function, plus
+   `<Name>.link` naming the shim source, the include directories, the library,
+   its directory and (POSIX) the rpath.  On Windows the same link spec names
+   the import library's directory; the `swimdui.dll` itself must be findable at
+   run time (next to the executable or on `PATH`).
+4. **Test it** at both levels: a C smoke program against the ABI
+   (`tests/native/smoke.c`) and a `.sw` program against the module
+   (`tests/binding/`, `tests/extern/` for a minimal one).
+5. **Document it** with a reference in the shape of [dui.md](dui.md).
+
 ## The native binding (`native/`)
 
 `native/` is ~1,700 lines of C++ compiled once into
@@ -359,8 +467,32 @@ long (see [Event subscriptions](#event-subscriptions)).
 
 dui is consumed as an installed CMake package, not as a source subtree: its link
 closure (Skia, the vendored image libraries, the platform frameworks) only
-exists in its installed `duiConfig.cmake` — the same trade pydui, DuiSharp and
-ruby_dui make.
+exists in its installed `duiConfig.cmake` — the same trade the other dui
+bindings make.
+
+The build is one CMake project for all four platforms; `DUI_PREFIX` (default
+`../.dui-prefix`, also from the environment) finds `dui::dui`.  On UNIX outside
+Apple the project recreates the pkg-config imported targets dui's config refers
+to (EGL/GLES/EGL, Wayland, xkbcommon, X11, …) before `find_package(dui)`, so an
+X11 or Wayland install resolves; `-DSWIMDUI_WAYLAND=ON` mirrors a Wayland-built
+dui into consumers (`DUI_WAYLAND=1`).  On Windows the target adds `NOMINMAX`
+and `WIN32_LEAN_AND_MEAN`, builds `swimdui.dll` plus its import library
+(`swimdui.lib`), and `native/include/swimdui.h` switches between
+`__declspec(dllexport)` (with `SWIMDUI_BUILD`, defined for the DLL build) and
+`__declspec(dllimport)` (consumers).  On POSIX the target is a plain
+`libswimdui.dylib`/`.so` with an `SOVERSION` and macOS rpath handling, no
+framework or bundle.  `scripts/build-native.sh` (POSIX) and
+`scripts\build-native.ps1` (Windows) are thin wrappers over these two CMake
+commands; `make native` is the POSIX entry point.  `native/CMakeLists.txt`
+stages dui's theme resources into `build/native/resources/`, which is what
+`SWIMDUI_RESOURCE_DIR` points at in the tests and demos.
+
+Linking follows the platform split described in
+[Extern declarations and link specifications](#extern-declarations-and-link-specifications):
+on POSIX `Dui.link` supplies `-L` + `-lswimdui` + the rpath, on Windows the
+import library is linked and `swimdui.dll` is resolved at run time (next to the
+executable or on `PATH`).  `SWIMDUI_LIB_DIR` overrides the link directory on
+both.
 
 ### Handles and liveness
 
@@ -438,18 +570,18 @@ The project was rebuilt on the direct-to-C compiler.  Four behaviours are
 load-bearing for SwimUI and the language; they are worth knowing when changing
 the compiler or the runtime:
 
-1. **A global read inside a method.**  `codegen_c.expr_code` resolves an
+1. **A global read inside a method.**  `codegen.sw`'s `expr_code` resolves an
    identifier that is not a local/parameter *first* as a global
    (`lookup_global`, emitting `SwimGlobalGet`) and only then falls back to a
    member access on `self`.  Without that order an unqualified top-level `let`
    read inside a method became `SwimGetMember(self, ...)` and evaluated to nil.
-   Regression test: `tests/cases/42_global_in_method.sw`.
+   Regression test: `tests/cases/46_global_in_method.sw`.
 2. **Enum-case argument typing.**  A bare `.case` is only meaningful once the
    expected type is known, and the runtime's `SwimEnumCaseAny` fallback picks
    the wrong enum when a case name is shared (`.center` exists on four of the
    layer's enums).  The compiler therefore gives expressions their expected
    type wherever a static type exists:
-   - free-function call sites: `codegen_c.arg_expectations` returns the
+   - free-function call sites: `arg_expectations` (codegen.sw) returns the
      declared parameter types and `expected_arg_type` passes them to
      `gen_expr`; the checker's `_bind_and_check` passes the same types to
      `infer`;
@@ -468,58 +600,23 @@ the compiler or the runtime:
    `type 'T' has no method 'name'` instead of returning nil when a dynamic
    method lookup fails, so a mis-typed argument names the real problem instead
    of surfacing as "cannot call … on nil" in the next chained call.  Regression
-   tests: `tests/cases/43_enum_case_argument.sw` (free-function call sites) and
-   `tests/cases/44_enum_case_typing.sw` (methods, defaults, comparisons).
+   tests: `tests/cases/47_enum_case_argument.sw` (free-function call sites) and
+   `tests/cases/48_enum_case_typing.sw` (methods, defaults, comparisons).
 3. **Return-type walk robustness.**  When a function has no declared return
-   type, `checker.infer_return_type` scans its body for `return` statements
-   (`_collect_return_types`).  That walk only descends AST nodes and ignores
+   type, `checker.sw`'s `infer_return_type` scans its body for `return` statements
+   (`_collect_return_nodes`).  That walk only descends AST nodes and ignores
    the plain values stored in node fields (labels, strings, type lists), so
    inference works for nested control flow and does not crash on a body whose
    fields are not nodes.  Codegen relies on it to emit the dynamic return type
    for such functions.
-4. **Native modules.**  The `Dui` binding is wired through `modules.py`
-   (`NATIVE_MODULES`), `native_dui.py` (`DUI_FUNCS`), `checker.infer_native_call`,
-   `codegen_c.native_call_code` and `cli.NativeLink`; see
-   [Native modules](#native-modules).  Nothing in a `.sw` file mentions C —
-   that is the rule the mechanism exists to keep.
-
-## Add a native module
-
-The recipe is mechanical; `Dui` is the worked example.
-
-1. **The C side.**  Write a small C ABI over the library you want (`native/` in
-   this repository): opaque handles or plain values only, plain function
-   pointers for callbacks (`void (*cb)(int64_t user)`), no C++ types at the
-   boundary, and a `last_error` function if you want the shim to report
-   failures.  Install it as a shared library with a C ABI header.
-2. **The C shim.**  Add `runtime/<name>_module.h`/`.c` (mirror
-   `runtime/swimdui_module.h`/`runtime/swimdui.c`): one
-   `SwimValue <name>_sw_<fn>(SwimValue...)` per Swift function, converting
-   `SwimValue` ↔ C values and wrapping closures in cells with a trampoline.
-   Report errors from the library by printing `"<name>: <where>: <error>"` to
-   stderr.
-3. **The table.**  Add `src/swimc/native_<name>.py` with the `MODULE_NAME`,
-   `SHIM_HEADER`, `SHIM_SOURCE`, `LIBRARY_NAME`, `LIBRARY_DIR_ENV`,
-   `ABI_INCLUDE_DIR` and `DUI_FUNCS`-style table.  Mirror the kinds in the
-   checker's `NATIVE_KINDS`/`NATIVE_RESULTS`.
-4. **The compiler.**  `modules.NATIVE_MODULES["<Name>"] = {"shim": "<name>",
-   "library": "<name>"}`; teach `checker.infer_native_call` and
-   `codegen_c.native_call_code` about the module (or generalise the `Dui`
-   special case into a table-driven path — the data structures are already
-   shaped that way); extend `cli.NativeLink` with the shim sources, include
-   dirs, link flags and rpath for the library.
-5. **The build.**  Add a `scripts/build-<name>.sh` / Makefile target, and
-   decide where the library is found at run time (an env var, next to the
-   executable, or an rpath).
-6. **Test it** at both levels: a C smoke program against the ABI, and a `.sw`
-   program against the module (the `tests/native/` and `tests/binding/` pair for
-   `Dui` is the model).
-7. **Document it**: a `docs/<name>.md` reference in the shape of
-   [dui.md](dui.md), plus the table row in
-   [internals.md](internals.md#native-modules).
-
-Keeping the table in `native_dui.py`, the shim header and the shim source in
-sync is the one invariant: the checker and the emitter both trust the table.
+4. **`@extern` and `.link`.**  The `Dui` binding is wired through the
+   declarations in `examples/ui/Dui.sw`, the link spec in `Dui.link`,
+   `types.sw` (declaration rules and `FuncInfo.extern_symbol`),
+   `codegen.sw` (`collect_extern_func`/`extern_call_code`), `modules.sw`
+   (`LinkSpec`, `collect_link`) and `cli.sw` (`LinkContext`); see
+   [Extern declarations and link specifications](#extern-declarations-and-link-specifications).
+   The compiler contains no Dui-specific code — nothing in a `.sw` file mentions
+   C, and adding a function is editing `Dui.sw` plus the C shim.
 
 ## The SwiftUI-shaped view layer
 
@@ -534,27 +631,35 @@ mapping to `Dui`/dui classes are documented in [swiftui.md](swiftui.md) and
 
 ## Test framework
 
-`python3 tests/run_tests.py` (also `make test`):
+The language suite is POSIX shell — `tests/run_tests.sh` (also `make test`,
+`89/89` passing) — with a PowerShell 5.1 twin (`tests\run_tests.ps1`) that runs
+the same cases, projects, flags files and expected output on Windows:
 
 - `tests/cases/*.sw`: single-file language programs; stdout is compared with
-  `tests/expected/<name>.out`.
+  `tests/expected/<name>.out`.  An optional `tests/cases/<name>.flags` file
+  supplies extra compiler flags to that program (for example `-D FANCY`).
 - `tests/projects/<name>/main.sw`: multi-file projects; expected output is
+  `tests/expected/<name>.out`.
+- `tests/extern/<name>/main.sw`: multi-file projects whose module binds a C
+  function (`@extern` + `<Module>.link` + the C file); expected output is
   `tests/expected/<name>.out`.
 - `tests/errors/*.sw` and `tests/errors/<name>/main.sw`: expected compile
   failures; the first line of `tests/errors/<name>.err` must appear in the
   compiler output.
-- Runs in parallel (`--jobs`); `--filter` filters and `--update` regenerates
-  expected output.
-- Tests use `bin/Swim run` (the full compile + run pipeline) and
-  `SWIM_CACHE=<tmp>/Swim-test-cache`.
-- An optional `tests/cases/<name>.flags` file supplies extra compiler flags
-  (for example `-D FANCY`) to that test program.
+- `--filter TEXT` selects cases, `--verbose` prints each result, and
+  `SWIM_BIN=<compiler>` runs the suite against another compiler binary
+  (`SWIM_BIN=build/cseed-stage1/swim sh tests/run_tests.sh` for a bootstrap
+  check).  The script drives `bin/Swim` (the full compile + run pipeline) and
+  uses `SWIM_CACHE=<tmp>/Swim-test-cache`.  On Windows the same knobs are
+  `-Filter`, `-Verbose` and `-Swim`/`SWIM_BIN`, and the runner drives
+  `bin\Swim.cmd`.
 
-GUI/native tests:
+GUI/native tests (`make test-binding`, 14 checks; `tests\binding_test.ps1` on
+Windows):
 
 - `tests/native/smoke.c` — the C-ABI level: links `libswimdui` directly, builds
   a window, raises a click, reads a label, snapshots.
-- `tests/binding_test.py` — the end-to-end suite; it runs three programs under
+- `tests/binding_test.sh` — the end-to-end suite; it runs three programs under
   `SWIMDUI_IMAGE`/`SWIMDUI_QUIT_MS` and checks both their stdout and their PNGs:
   - `tests/binding/NativeTest.sw` — the raw `Dui` surface (window, every
     control class, attributes, reads, events, tree edits);
@@ -562,16 +667,35 @@ GUI/native tests:
     re-render and patch the mounted controls; the before/after snapshots must
     differ);
   - `examples/ui/LibraryApp.sw` — the showcase demo runs, snapshots and exits.
-- `make test-binding` runs it; `make check` type-checks all three programs and
-  the layer itself.  `make demo-snapshot` is the manual visual check (it writes
-  `build/demo.png` and exits).
+- `make check` type-checks all three programs and the layer itself.
+  `make demo-snapshot` is the manual visual check (it writes `build/demo.png`
+  and exits).
+
+Bootstrap tests:
+
+- `tests/bootstrap/cseed_*_diff.sh` — the C seed's differential harnesses.
+  `cseed_lexer_diff.sh` compares `cseed lexdump` with the compiler's lexer dump,
+  `cseed_parser_diff.sh` compares `cseed astdump` with the parser dump, and
+  `cseed_codegen_diff.sh` checks the seed contract: the seed emits C for every
+  `src/swim/*.sw`, stage 1 and stage 2 emit too, and stage 1's C equals stage 2's
+  byte for byte (the seed's own generator is a newer implementation, so it is
+  not diffed against the fork's generator).  The corpus is the examples, the
+  console programs, the test cases, the multi-file projects and
+  `src/swim/*.sw`; `make cseed-diff` runs all of them.  On Windows
+  `tests\bootstrap\cseed_diff.ps1` is the single harness — the same three
+  comparisons (tokens, AST dumps, and the seed contract/fixed point) with
+  SHA256 where bytes are compared — and `scripts\bootstrap-from-c.ps1` runs the
+  bootstrap itself.
+- `make bootstrap` rebuilds the compiler with the C seed, runs the language
+  suite against stage 1, compiles stage 1 with itself and verifies the
+  emitted-C fixed point for every self-host source.
 
 ## Known implementation trade-offs
 
 - **Dynamic runtime**: the C backend does not monomorphise generics or emit
   specialised struct layouts.  Every value is a refcounted object, so generic
   functions/types work by type erasure and method dispatch by name+signature.
-- **Static analysis is intentionally conservative**: `checker.py` implements
+- **Static analysis is intentionally conservative**: `checker.sw` implements
   the checks the language and the test suite require; deeply generic code and
   built-in library calls fall back to dynamic dispatch instead of being
   statically verified.  The C backend is the final source of truth.

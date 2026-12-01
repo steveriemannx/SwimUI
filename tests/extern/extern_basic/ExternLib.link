@@ -1,0 +1,2 @@
+# How `ExternLib.sw` is linked: one C file compiled into the program.
+source = testlib.c

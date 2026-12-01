@@ -1,11 +1,36 @@
-#!/usr/bin/env bash
-# Swim compiler launcher
-set -euo pipefail
-SOURCE="${BASH_SOURCE[0]}"
-while [ -L "$SOURCE" ]; do
-  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-  SOURCE="$(readlink "$SOURCE")"
-  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+#!/bin/sh
+# Swim -- launcher for the self-hosted Swim compiler used by SwimUI.
+#
+# The compiler is written in Swim (`src/swim/`) and bootstrapped by the
+# hand-written C seed compiler (`cseed/`).  There is no scripting-language
+# runtime involved: `make bootstrap-from-c` (or the first invocation of this
+# launcher when no build exists) produces the native compiler binary at
+# `build/cseed-stage1/swim`, and this script simply executes it.
+#
+# POSIX sh only (macOS, Linux, FreeBSD).
+set -eu
+
+SELF=$0
+while [ -L "$SELF" ]; do
+    dir=$(cd -P "$(dirname "$SELF")" && pwd)
+    link=$(readlink "$SELF")
+    case $link in
+        /*) SELF=$link ;;
+        *) SELF=$dir/$link ;;
+    esac
 done
-DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
-exec python3 "$DIR/src/swimc/main.py" "$@"
+ROOT=$(cd -P "$(dirname "$SELF")/.." && pwd)
+BIN=$ROOT/build/cseed-stage1/swim
+
+# The launcher lives in the checkout that contains the runtime, so pin it:
+# without this, `Swim` installed on PATH could only compile from the repo root.
+SWIM_RUNTIME=${SWIM_RUNTIME:-$ROOT/runtime}
+export SWIM_RUNTIME
+
+if [ ! -x "$BIN" ]; then
+    echo "Swim: compiler not built yet; bootstrapping it from source with the" >&2
+    echo "      C seed compiler (needs only a C compiler)..." >&2
+    sh "$ROOT/scripts/bootstrap-from-c.sh" --skip-tests >&2
+fi
+
+exec "$BIN" "$@"

@@ -17,6 +17,7 @@ void SwimTryBegin(SwimTryFrame* f) {
 void SwimTryEnd(SwimTryFrame* f) {
     if (swim_try_top == f) swim_try_top = f->prev;
 }
+void SwimTryFrameCleanup(SwimTryFrame* f) { SwimTryEnd(f); }
 
 void SwimDeferBegin(SwimDeferScope* s) {
     s->prev = swim_defer_top;

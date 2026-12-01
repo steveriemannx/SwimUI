@@ -114,7 +114,8 @@ if #available(iOS 13, *) { ... }
   while line numbers are preserved for diagnostics.
 - Built-in conditions: `true`/`false`, `SWIM` (always defined),
   `swift(>=x.y)` / `compiler(>=x.y)`, `os(macOS)` / `os(Linux)` /
-  `os(Windows)`, `arch(arm64)` / `arch(x86_64)`, `canImport(Foundation)`.
+  `os(FreeBSD)` / `os(Windows)`, `arch(arm64)` / `arch(x86_64)`,
+  `canImport(Foundation)`.
 - Custom flags are defined with `Swim run -D NAME file.sw` (also `-DNAME`).
 - `#error "message"` fails compilation in an active branch; `#warning` is
   accepted and ignored. `#available` is treated as satisfied (no OS
@@ -584,8 +585,8 @@ typealias Pair = (Int, Int)
 
 ### Imports
 
-Swim imports come in three layers (see "Modules and library imports" in the
-README):
+Swim imports come in three layers (see
+[Modules and library imports](swim.md#modules-and-library-imports)):
 
 **1) Built-in modules** (provided by `swimrt`, treated as no-ops):
 
@@ -605,7 +606,8 @@ import Greeter
 ```
 
 - Search order: importing file's directory → entry file's directory → current
-  working directory → `SWIM_PATH` (colon-separated).
+  working directory → `SWIM_PATH` (colon-separated on POSIX,
+  semicolon-separated on Windows).
 - A local `.sw` file takes precedence over a built-in module name.
 - All modules are merged with the entry file into one program; imported modules'
   top-level statements run dependencies-first, exactly once, then the entry
@@ -618,13 +620,18 @@ import Greeter
 - Only the entry file may declare `@main`.
 - `Swim deps main.sw` shows the resolved import graph and execution order.
 
-**3) Native modules**: a built-in module name can be backed by C that lives
-outside the language.  `import Dui` is the module this repository ships (the
-GUI binding); the compiler records the import, compiles the module's C shim
-into the program and links its native library, and the functions are declared
-in a Python table (`src/swimc/native_dui.py`) so they are checked and emitted
-like any other call.  Adding a module is a compiler + runtime + native-library
-change; see [internals.md](internals.md).
+**3) Foreign functions (`@extern`)**: a Swim module can bind a C library with
+bodyless `@extern("c_symbol")` declarations; a `<Module>.link` sidecar names the
+C sources, include directories, libraries and (POSIX) rpath the imported module
+adds to the program's build; on Windows the link spec supplies the import
+library and the DLL is resolved at run time.  `import Dui` is the binding this
+repository ships (the GUI
+binding): its `examples/ui/Dui.sw` declares the functions, so the checker
+type-checks calls and the generator emits direct C calls, and `Dui.link` brings
+in `runtime/swimdui.c` and `libswimdui`.  Every argument and the result cross
+the boundary as a `SwimValue` (the C shim adapts to a typed ABI), so binding a
+library is a `.sw` + `.link` + shim change, not a compiler change; see
+[internals.md](internals.md#extern-declarations-and-link-specifications).
 
 ## 4. Statements
 
@@ -1040,11 +1047,11 @@ exit(1)
 
 ### String / Character
 
-See the runtime API list in the README.
+See the [runtime API list](swim.md#runtime-api).
 
 ### Array / Dictionary / Set
 
-See the runtime API list in the README. Highlights added beyond the basics:
+See the [runtime API list](swim.md#runtime-api). Highlights added beyond the basics:
 
 ```swift
 print(numbers[1..<3])             // slicing (arrays and strings)
@@ -1120,7 +1127,8 @@ root).
 
 This is an independent implementation: **no code from the official Swift
 repository (swiftlang/swift) or the Swift standard library is used**. The
-compiler (Python), C runtime, tests and documentation are all original.
+compiler (written in Swim, with a hand-written C seed compiler for the
+bootstrap), C runtime, tests and documentation are all original.
 The syntax design follows Swift's language conventions (keywords, precedence,
 optional semantics, etc.), but no files were copied from the Swift repository.
 

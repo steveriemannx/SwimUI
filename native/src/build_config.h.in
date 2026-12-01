@@ -1,0 +1,16 @@
+/* swimdui_build_config.h -- generated from native/src/build_config.h.in by
+ * native/CMakeLists.txt; do not edit.
+ *
+ * It is the one place where a value from the build environment is compiled into
+ * the library.  CMake escapes the path, so a Windows path with backslashes or
+ * a directory with spaces is still a valid C string literal here.
+ */
+#ifndef SWIMDUI_BUILD_CONFIG_H
+#define SWIMDUI_BUILD_CONFIG_H
+
+/* Where dui's theme resources were installed when the binding was built.  Used
+ * only when SWIMDUI_RESOURCE_DIR is unset and no "resources" directory sits
+ * next to the executable (see resource_directory() in src/shim.cpp). */
+#define SWIMDUI_DEFAULT_RESOURCE_DIR "@SWIMDUI_RESOURCE_DIR_LITERAL@"
+
+#endif /* SWIMDUI_BUILD_CONFIG_H */

@@ -24,6 +24,7 @@
 #include "dui/Utils/FilePathUtil.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -83,7 +84,12 @@ bool window_alive()
 }
 
 /* The resource directory: SWIMDUI_RESOURCE_DIR, then "resources" next to the
- * executable, then the directory the library was built against. */
+ * executable, then the directory the library was built against.
+ *
+ * The executable's directory comes from dui (FilePathUtil: GetModuleFileName on
+ * Windows, _NSGetExecutablePath on macOS, /proc/self/exe or sysctl on
+ * Linux/FreeBSD), so this has no platform-specific code of its own.  Paths are
+ * UTF-8 std::string on every platform, as the rest of the ABI and dui are. */
 std::string resource_directory()
 {
     const char *env = std::getenv("SWIMDUI_RESOURCE_DIR");
@@ -185,6 +191,20 @@ protected:
         g_window->ShowWindow(ui::kSW_SHOW_NORMAL);
 
         invoke(g_on_ready, g_on_ready_user);
+
+        /* Ask for one more frame shortly after the window is mapped.  The
+         * Wayland backend can paint the first frame before the compositor's
+         * configure arrives, and a UI with no timers of its own would then be
+         * left showing that first, unswapped buffer (a black window).  The
+         * timer also gives the message loop a wake-up to swap it. */
+        swimdui_after(250, [](int64_t)
+        {
+            if (window_alive())
+            {
+                g_window->InvalidateAll();
+                g_window->UpdateWindow();
+            }
+        }, 0);
 
         const int64_t quit_after = swimdui_auto_quit_ms();
         if (quit_after > 0)
@@ -471,14 +491,27 @@ void write_snapshot(const char *path)
     if ((pixels != nullptr) && (width > 0) && (height > 0))
     {
         bool bgra = false;
-        const char *order = std::getenv("SWIMDUI_PIXEL_ORDER");
-        if ((order != nullptr) && (std::strcmp(order, "bgra") == 0))
-        {
-            bgra = true;
-        }
 #if defined(DUI_BUILD_FOR_WIN) || defined(DUI_BUILD_FOR_WAYLAND)
+        /* dui draws into a BGRA surface where the window system's order is
+         * BGRA (Windows) or where dui asks Skia for kBGRA_8888 explicitly (its
+         * Wayland context); the X11 and macOS contexts are RGBA.  The macro
+         * comes from dui_config.h, so it always matches the dui in use. */
         bgra = true;
 #endif
+        /* SWIMDUI_PIXEL_ORDER overrides the guess in either direction; it is a
+         * debugging aid for a backend whose order surprises us. */
+        const char *order = std::getenv("SWIMDUI_PIXEL_ORDER");
+        if (order != nullptr)
+        {
+            if (std::strcmp(order, "bgra") == 0)
+            {
+                bgra = true;
+            }
+            else if (std::strcmp(order, "rgba") == 0)
+            {
+                bgra = false;
+            }
+        }
         const bool ok = write_png(path, pixels, width, height, width * 4, bgra);
         if (!ok)
         {
@@ -564,9 +597,14 @@ SWIMDUI_API int64_t swimdui_window(const char *title, int32_t width,
                 return true;
             });
     }
-    if (!w->CreateWnd(nullptr, ui::WindowCreateParam(
-                                  title != nullptr ? title : "",
-                                  true)))
+    /* Hand the requested size to CreateWnd as well as to SetWindowSize: the
+     * Wayland backend sizes the window from the create parameters, and a
+     * post-create resize is only a hint there (a code-built window would
+     * otherwise come up at the backend's 800x600 default). */
+    ui::WindowCreateParam create_param(title != nullptr ? title : "", true);
+    create_param.m_nWidth = g_window_width;
+    create_param.m_nHeight = g_window_height;
+    if (!w->CreateWnd(nullptr, create_param))
     {
         set_error("dui could not create the window");
         g_window = nullptr;

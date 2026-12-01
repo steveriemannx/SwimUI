@@ -13,6 +13,6 @@ print("OTHER enabled")
 print("fancy and not debug")
 #endif
 
-#if os(macOS) || os(Linux) || os(Windows)
+#if os(macOS) || os(Linux) || os(FreeBSD) || os(Windows)
 print("known platform")
 #endif
